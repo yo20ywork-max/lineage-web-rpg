@@ -10,13 +10,30 @@ interface GmRequest extends Request {
 
 async function requireGm(req: GmRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
-  const idToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : undefined;
+  const idToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
   if (!idToken) {
-    res.status(401).json({ error: '請先使用 GM 管理員 Google 帳號登入。' });
+    res.status(401).json({ error: '請先使用 GM 管理員 Google 帳號登入。', code: 'auth/missing-token' });
     return;
   }
+
+  let decoded: { uid: string; email?: string; name?: string };
   try {
-    const decoded = await adminAuth.verifyIdToken(idToken);
+    decoded = await adminAuth.verifyIdToken(idToken);
+  } catch (err: unknown) {
+    const e = err as { code?: string; message?: string };
+    console.error('[admin/requireGm] verifyIdToken failed:', {
+      path: req.path,
+      code: e?.code,
+      message: e?.message,
+    });
+    res.status(401).json({
+      error: 'GM 憑證無效或已過期，請重新登入。',
+      code: e?.code || 'auth/invalid-token',
+    });
+    return;
+  }
+
+  try {
     const profile = await upsertUserFromFirebase({
       uid: decoded.uid,
       email: decoded.email,
@@ -28,8 +45,16 @@ async function requireGm(req: GmRequest, res: Response, next: NextFunction): Pro
     }
     req.gmProfile = profile;
     next();
-  } catch {
-    res.status(401).json({ error: 'GM 憑證無效或已過期，請重新登入。' });
+  } catch (err: unknown) {
+    console.error('[admin/requireGm] Firestore profile lookup failed:', {
+      uid: decoded.uid,
+      path: req.path,
+      err,
+    });
+    res.status(503).json({
+      error: '伺服器資料庫暫時忙碌，請稍候數秒後再試。',
+      code: 'db/temporarily-unavailable',
+    });
   }
 }
 

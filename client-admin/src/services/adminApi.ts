@@ -13,31 +13,78 @@ export const ADMIN_API_BASE =
     ? 'http://localhost:8080'
     : '';
 
+const STALE_ADMIN_KEYS = ['token', 'auth_token', 'lineage_token', 'session_token', 'gm_token', 'lineage_gm_token'];
+
+function clearStaleAdminTokens(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    for (const k of STALE_ADMIN_KEYS) {
+      window.localStorage.removeItem(k);
+      window.sessionStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore restricted storage errors
+  }
+}
+
 export class AdminApiClient {
-  private async headers(): Promise<Record<string, string>> {
+  private async headers(forceRefresh = false): Promise<Record<string, string>> {
     const user = auth.currentUser;
     if (!user) throw new Error('請先使用 GM Google 帳號登入。');
-    const token = await user.getIdToken();
+    const token = await user.getIdToken(forceRefresh);
     return {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     };
   }
 
+  private async fetchAuthed(
+    url: string,
+    init: RequestInit = {},
+    forceFreshInitially = false,
+  ): Promise<Response> {
+    let res = await fetch(url, {
+      ...init,
+      headers: await this.headers(forceFreshInitially),
+    });
+    if (res.status === 401) {
+      clearStaleAdminTokens();
+      try {
+        res = await fetch(url, {
+          ...init,
+          headers: await this.headers(true),
+        });
+      } catch {
+        // Fall through to sign-out cleanup
+      }
+      if (res.status === 401) {
+        clearStaleAdminTokens();
+        try {
+          await signOutGoogle();
+        } catch {
+          // Ignore sign-out errors
+        }
+      }
+    }
+    return res;
+  }
+
   async verifyGm(): Promise<UserProfile> {
-    const res = await fetch(`${ADMIN_API_BASE}/api/admin/me`, { headers: await this.headers() });
+    clearStaleAdminTokens();
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/me`, {}, true);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || '此帳號不具 GM 管理權限');
     return data.user as UserProfile;
   }
 
   async logout(): Promise<void> {
+    clearStaleAdminTokens();
     await signOutGoogle();
   }
 
   async connectSocket(): Promise<Socket<AdminServerToClientEvents>> {
     const user = auth.currentUser;
-    const token = user ? await user.getIdToken() : '';
+    const token = user ? await user.getIdToken(true) : '';
     const origin = ADMIN_API_BASE || window.location.origin;
     return io(`${origin}/admin`, {
       auth: { token },
@@ -47,14 +94,14 @@ export class AdminApiClient {
   }
 
   async getDashboard(): Promise<AdminDashboardMetrics> {
-    const res = await fetch(`${ADMIN_API_BASE}/api/admin/dashboard`, { headers: await this.headers() });
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/dashboard`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || '無法載入儀表板');
     return data as AdminDashboardMetrics;
   }
 
   async getPlayers(): Promise<AdminPlayerSummary[]> {
-    const res = await fetch(`${ADMIN_API_BASE}/api/admin/players`, { headers: await this.headers() });
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/players`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || '無法載入玩家列表');
     return data.players as AdminPlayerSummary[];
@@ -64,9 +111,8 @@ export class AdminApiClient {
     charId: string,
     patch: { level?: number; gold?: number; hp?: number; mp?: number; alignment?: number },
   ): Promise<AdminPlayerSummary[]> {
-    const res = await fetch(`${ADMIN_API_BASE}/api/admin/players/${charId}`, {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/players/${charId}`, {
       method: 'PATCH',
-      headers: await this.headers(),
       body: JSON.stringify(patch),
     });
     const data = await res.json();
@@ -80,9 +126,8 @@ export class AdminApiClient {
     quantity: number,
     enchantLevel: number,
   ): Promise<AdminPlayerSummary[]> {
-    const res = await fetch(`${ADMIN_API_BASE}/api/admin/players/${charId}/grant-item`, {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/players/${charId}/grant-item`, {
       method: 'POST',
-      headers: await this.headers(),
       body: JSON.stringify({ itemTemplateId, quantity, enchantLevel }),
     });
     const data = await res.json();
@@ -95,9 +140,8 @@ export class AdminApiClient {
     x: number,
     y: number,
   ): Promise<{ ok: boolean; x: number; y: number; players: AdminPlayerSummary[] }> {
-    const res = await fetch(`${ADMIN_API_BASE}/api/admin/players/${charId}/teleport`, {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/players/${charId}/teleport`, {
       method: 'POST',
-      headers: await this.headers(),
       body: JSON.stringify({ x, y }),
     });
     const data = await res.json();
@@ -106,9 +150,8 @@ export class AdminApiClient {
   }
 
   async kickPlayer(charId: string, reason: string): Promise<void> {
-    const res = await fetch(`${ADMIN_API_BASE}/api/admin/players/${charId}/kick`, {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/players/${charId}/kick`, {
       method: 'POST',
-      headers: await this.headers(),
       body: JSON.stringify({ reason }),
     });
     const data = await res.json();
@@ -116,9 +159,8 @@ export class AdminApiClient {
   }
 
   async banAccount(uid: string, isBanned: boolean, reason?: string): Promise<AdminPlayerSummary[]> {
-    const res = await fetch(`${ADMIN_API_BASE}/api/admin/accounts/${uid}/ban`, {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/accounts/${uid}/ban`, {
       method: 'POST',
-      headers: await this.headers(),
       body: JSON.stringify({ isBanned, reason }),
     });
     const data = await res.json();
@@ -127,9 +169,8 @@ export class AdminApiClient {
   }
 
   async updateConfig(config: ServerConfig): Promise<ServerConfig> {
-    const res = await fetch(`${ADMIN_API_BASE}/api/admin/config`, {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/config`, {
       method: 'PUT',
-      headers: await this.headers(),
       body: JSON.stringify(config),
     });
     const data = await res.json();
@@ -138,9 +179,8 @@ export class AdminApiClient {
   }
 
   async sendAnnouncement(message: string): Promise<void> {
-    const res = await fetch(`${ADMIN_API_BASE}/api/admin/announce`, {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/announce`, {
       method: 'POST',
-      headers: await this.headers(),
       body: JSON.stringify({ message }),
     });
     const data = await res.json();
@@ -148,9 +188,8 @@ export class AdminApiClient {
   }
 
   async spawnBoss(x: number, y: number): Promise<{ ok: boolean; x: number; y: number; id: string }> {
-    const res = await fetch(`${ADMIN_API_BASE}/api/admin/spawn-boss`, {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/spawn-boss`, {
       method: 'POST',
-      headers: await this.headers(),
       body: JSON.stringify({ x, y }),
     });
     const data = await res.json();

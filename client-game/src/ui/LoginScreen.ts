@@ -79,10 +79,9 @@ export class LoginScreen {
 
     this.authUnsub?.();
     this.authUnsub = onAuthStateChanged(auth, async (fbUser) => {
-      this.charsUnsub?.();
-      this.charsUnsub = null;
-
       if (!fbUser) {
+        this.charsUnsub?.();
+        this.charsUnsub = null;
         this.userProfile = null;
         this.characters = [];
         this.selectedCharId = null;
@@ -90,47 +89,60 @@ export class LoginScreen {
         this.render();
         return;
       }
-
-      this.loading = true;
-      this.render();
-      try {
-        const session = await this.client.initSession();
-        this.userProfile = session.user;
-        this.characters = session.characters;
-        this.selectedCharId = this.characters[0]?.id ?? null;
-        this.showCreateForm = this.characters.length === 0;
-        this.errorMsg = null;
-
-        const q = query(collection(db, 'characters'), where('ownerId', '==', fbUser.uid));
-        this.charsUnsub = onSnapshot(
-          q,
-          (snap) => {
-            const liveChars = snap.docs
-              .map((d) => d.data() as CharacterDoc)
-              .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-            if (liveChars.length > 0) {
-              this.characters = liveChars;
-              if (!this.selectedCharId || !liveChars.some((c) => c.id === this.selectedCharId)) {
-                this.selectedCharId = liveChars[0].id;
-              }
-              this.render();
-            }
-          },
-          (err) => {
-            try {
-              handleFirestoreError(err, OperationType.LIST, 'characters');
-            } catch {
-              // Logged in structured FirestoreErrorInfo JSON format
-            }
-          },
-        );
-      } catch (err) {
-        this.errorMsg = err instanceof Error ? err.message : '載入冒險者資料失敗';
-      } finally {
-        this.loading = false;
-        this.render();
-      }
+      await this.hydrateSessionForUser(fbUser);
     });
+  }
+
+  private hydratingUid: string | null = null;
+
+  private async hydrateSessionForUser(fbUser: { uid: string; getIdToken: (force?: boolean) => Promise<string> }): Promise<void> {
+    if (this.hydratingUid === fbUser.uid) return;
+    this.hydratingUid = fbUser.uid;
+    this.charsUnsub?.();
+    this.charsUnsub = null;
+
+    this.loading = true;
+    this.render();
+    try {
+      await fbUser.getIdToken(true);
+      const session = await this.client.initSession();
+      this.userProfile = session.user;
+      this.characters = session.characters;
+      this.selectedCharId = this.characters[0]?.id ?? null;
+      this.showCreateForm = this.characters.length === 0;
+      this.errorMsg = null;
+
+      const q = query(collection(db, 'characters'), where('ownerId', '==', fbUser.uid));
+      this.charsUnsub = onSnapshot(
+        q,
+        (snap) => {
+          const liveChars = snap.docs
+            .map((d) => d.data() as CharacterDoc)
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+          if (liveChars.length > 0) {
+            this.characters = liveChars;
+            if (!this.selectedCharId || !liveChars.some((c) => c.id === this.selectedCharId)) {
+              this.selectedCharId = liveChars[0].id;
+            }
+            this.render();
+          }
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'characters');
+          } catch {
+            // Logged in structured FirestoreErrorInfo JSON format
+          }
+        },
+      );
+    } catch (err) {
+      this.userProfile = null;
+      this.errorMsg = err instanceof Error ? err.message : '載入冒險者資料失敗';
+    } finally {
+      this.hydratingUid = null;
+      this.loading = false;
+      this.render();
+    }
   }
 
   destroy(): void {
@@ -543,7 +555,10 @@ export class LoginScreen {
     this.container.querySelector('#btn-google-signin')?.addEventListener('click', async () => {
       this.errorMsg = null;
       try {
-        await signInWithGoogle();
+        const user = await signInWithGoogle();
+        if (user) {
+          await this.hydrateSessionForUser(user);
+        }
       } catch (err: unknown) {
         const code = (err as { code?: string })?.code ?? '';
         if (

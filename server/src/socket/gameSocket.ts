@@ -10,8 +10,17 @@ export function attachGameSocket(
 ): void {
   io.on('connection', (socket) => {
     socket.on('auth:join', async (payload, cb) => {
+      let decoded: { uid: string; email?: string; name?: string };
       try {
-        const decoded = await adminAuth.verifyIdToken(String(payload?.idToken ?? ''));
+        decoded = await adminAuth.verifyIdToken(String(payload?.idToken ?? '').trim());
+      } catch (err: unknown) {
+        const e = err as { code?: string; message?: string };
+        console.error('[gameSocket/auth:join] verifyIdToken failed:', { code: e?.code, message: e?.message });
+        cb?.({ ok: false, error: '登入憑證無效或已過期，請重新使用 Google 帳號登入。' });
+        return;
+      }
+
+      try {
         const profile = await getUserProfile(decoded.uid);
         if (!profile || profile.isBanned) {
           cb?.({ ok: false, error: `帳號無法使用或已被封鎖：${profile?.banReason || '違反遊戲規章'}` });
@@ -19,8 +28,9 @@ export function attachGameSocket(
         }
         const res = await world.joinPlayer(socket, decoded.uid, String(payload.characterId));
         cb?.(res);
-      } catch {
-        cb?.({ ok: false, error: '登入憑證無效，請重新使用 Google 帳號登入。' });
+      } catch (err: unknown) {
+        console.error('[gameSocket/auth:join] joinPlayer/Firestore failed:', { uid: decoded.uid, err });
+        cb?.({ ok: false, error: '伺服器資料庫暫時忙碌，請稍候數秒再重試。' });
       }
     });
 

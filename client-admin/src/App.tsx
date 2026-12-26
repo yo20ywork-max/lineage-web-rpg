@@ -58,6 +58,44 @@ export function App() {
     }, 5000);
   };
 
+  const hydrateGmUser = async (
+    fbUser: { uid: string; getIdToken: (force?: boolean) => Promise<string> },
+    setProfileUnsub?: (unsub: Unsubscribe | null) => void,
+  ) => {
+    setAuthLoading(true);
+    setLoginErr(null);
+    try {
+      await fbUser.getIdToken(true);
+      const verified = await adminApi.verifyGm();
+      setGmUser(verified);
+
+      const unsubSnap = onSnapshot(
+        doc(db, 'users', fbUser.uid),
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data() as UserProfile;
+            if (data.role === 'gm' && !data.isBanned) {
+              setGmUser(data);
+            }
+          }
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.GET, `users/${fbUser.uid}`);
+          } catch {
+            // Logged in structured FirestoreErrorInfo JSON format
+          }
+        },
+      );
+      setProfileUnsub?.(unsubSnap);
+    } catch (err) {
+      setGmUser(null);
+      setLoginErr(err instanceof Error ? err.message : '此 Google 帳號不具王國中樞管理員權限。');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   useEffect(() => {
     let profileUnsub: Unsubscribe | null = null;
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
@@ -70,36 +108,10 @@ export function App() {
         return;
       }
 
-      setAuthLoading(true);
-      setLoginErr(null);
-      try {
-        const verified = await adminApi.verifyGm();
-        setGmUser(verified);
-
-        profileUnsub = onSnapshot(
-          doc(db, 'users', fbUser.uid),
-          (snap) => {
-            if (snap.exists()) {
-              const data = snap.data() as UserProfile;
-              if (data.role === 'gm' && !data.isBanned) {
-                setGmUser(data);
-              }
-            }
-          },
-          (err) => {
-            try {
-              handleFirestoreError(err, OperationType.GET, `users/${fbUser.uid}`);
-            } catch {
-              // Logged in structured FirestoreErrorInfo JSON format
-            }
-          },
-        );
-      } catch (err) {
-        setGmUser(null);
-        setLoginErr(err instanceof Error ? err.message : '此 Google 帳號不具王國中樞管理員權限。');
-      } finally {
-        setAuthLoading(false);
-      }
+      await hydrateGmUser(fbUser, (u) => {
+        profileUnsub?.();
+        profileUnsub = u;
+      });
     });
 
     return () => {
@@ -151,7 +163,7 @@ export function App() {
           if (!cancelled) setPlayers(list);
         })
         .catch(() => {});
-    }, 5000);
+    }, 15000);
 
     return () => {
       cancelled = true;
@@ -163,7 +175,10 @@ export function App() {
   const handleGoogleSignIn = async () => {
     setLoginErr(null);
     try {
-      await signInWithGoogle();
+      const user = await signInWithGoogle();
+      if (user) {
+        await hydrateGmUser(user);
+      }
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code ?? '';
       if (

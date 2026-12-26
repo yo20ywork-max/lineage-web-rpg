@@ -20,6 +20,25 @@ const charsCol = firestore.collection('characters');
 const configCol = firestore.collection('serverConfig');
 const logsCol = firestore.collection('eventLogs');
 
+const USER_CACHE_TTL_MS = 5 * 60 * 1000;
+const LIST_CACHE_TTL_MS = 60 * 1000;
+
+const userProfileCache = new Map<string, { profile: UserProfile; fetchedAt: number }>();
+const charByIdCache = new Map<string, { doc: CharacterDoc; fetchedAt: number }>();
+let allUsersCache: { data: UserProfile[]; fetchedAt: number } | null = null;
+let allCharsCache: { data: CharacterDoc[]; fetchedAt: number } | null = null;
+let recentLogsCache: { data: EventLogEntry[]; fetchedAt: number } | null = null;
+
+function isQuotaError(err: unknown): boolean {
+  const e = err as { code?: number | string; message?: string } | null;
+  return e?.code === 8 || e?.code === 'RESOURCE_EXHAUSTED' || String(e?.message ?? '').includes('RESOURCE_EXHAUSTED');
+}
+
+export function invalidateRepoListCaches(): void {
+  allUsersCache = null;
+  allCharsCache = null;
+}
+
 export function makeItemId(): string {
   return `itm_${crypto.randomUUID().slice(0, 12)}`;
 }
@@ -109,74 +128,177 @@ export async function upsertUserFromFirebase(decoded: {
   email?: string;
   name?: string;
 }): Promise<UserProfile> {
-  const now = new Date().toISOString();
-  const ref = usersCol.doc(decoded.uid);
-  const snap = await ref.get();
+  const nowMs = Date.now();
   const email = (decoded.email ?? '').toLowerCase();
   const displayName = decoded.name || (email ? email.split('@')[0] : '冒險者');
 
-  if (snap.exists) {
-    const existing = snap.data() as UserProfile;
-    const role = email === OWNER_GM_EMAIL ? 'gm' : existing.role;
-    const updated: UserProfile = {
-      ...existing,
-      email: email || existing.email,
-      displayName: displayName || existing.displayName,
-      role,
-      lastLoginAt: now,
-    };
-    await ref.set(updated, { merge: true });
-    return updated;
+  // Return cached profile without hammering Firestore on every REST/socket call
+  const cached = userProfileCache.get(decoded.uid);
+  if (cached && nowMs - cached.fetchedAt < USER_CACHE_TTL_MS) {
+    return cached.profile;
   }
 
-  // First user ever or project owner automatically receives GM role
-  const existingUsersSnap = await usersCol.limit(1).get();
-  const role: 'player' | 'gm' = email === OWNER_GM_EMAIL || existingUsersSnap.empty ? 'gm' : 'player';
+  const now = new Date(nowMs).toISOString();
+  const ref = usersCol.doc(decoded.uid);
 
-  const profile: UserProfile = {
-    uid: decoded.uid,
-    email,
-    displayName,
-    role,
-    isBanned: false,
-    banReason: null,
-    createdAt: now,
-    lastLoginAt: now,
-  };
-  await ref.set(profile);
-  return profile;
+  try {
+    const snap = await ref.get();
+    if (snap.exists) {
+      const existing = snap.data() as UserProfile;
+      const role = email === OWNER_GM_EMAIL ? 'gm' : existing.role;
+      const needsWrite =
+        role !== existing.role ||
+        (email && email !== existing.email) ||
+        nowMs - Date.parse(existing.lastLoginAt || '1970-01-01') > USER_CACHE_TTL_MS;
+      const updated: UserProfile = {
+        ...existing,
+        email: email || existing.email,
+        displayName: displayName || existing.displayName,
+        role,
+        lastLoginAt: needsWrite ? now : existing.lastLoginAt,
+      };
+      if (needsWrite) {
+        await ref.set(updated, { merge: true });
+        allUsersCache = null;
+      }
+      userProfileCache.set(decoded.uid, { profile: updated, fetchedAt: nowMs });
+      return updated;
+    }
+
+    // First user ever or project owner automatically receives GM role
+    const existingUsersSnap = await usersCol.limit(1).get();
+    const role: 'player' | 'gm' = email === OWNER_GM_EMAIL || existingUsersSnap.empty ? 'gm' : 'player';
+
+    const profile: UserProfile = {
+      uid: decoded.uid,
+      email,
+      displayName,
+      role,
+      isBanned: false,
+      banReason: null,
+      createdAt: now,
+      lastLoginAt: now,
+    };
+    await ref.set(profile);
+    userProfileCache.set(decoded.uid, { profile, fetchedAt: nowMs });
+    allUsersCache = null;
+    return profile;
+  } catch (err) {
+    if (cached && isQuotaError(err)) {
+      console.warn('[firestoreRepo] Quota exceeded during upsertUserFromFirebase; serving cached profile for', decoded.uid);
+      return cached.profile;
+    }
+    throw err;
+  }
 }
 
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
-  const snap = await usersCol.doc(uid).get();
-  return snap.exists ? (snap.data() as UserProfile) : null;
+  const nowMs = Date.now();
+  const cached = userProfileCache.get(uid);
+  if (cached && nowMs - cached.fetchedAt < USER_CACHE_TTL_MS) {
+    return cached.profile;
+  }
+  try {
+    const snap = await usersCol.doc(uid).get();
+    if (!snap.exists) return null;
+    const profile = snap.data() as UserProfile;
+    userProfileCache.set(uid, { profile, fetchedAt: nowMs });
+    return profile;
+  } catch (err) {
+    if (cached && isQuotaError(err)) {
+      return cached.profile;
+    }
+    throw err;
+  }
 }
 
-export async function listAllUsers(): Promise<UserProfile[]> {
-  const snap = await usersCol.get();
-  return snap.docs.map((d) => d.data() as UserProfile);
+export async function listAllUsers(forceFresh = false): Promise<UserProfile[]> {
+  const nowMs = Date.now();
+  if (!forceFresh && allUsersCache && nowMs - allUsersCache.fetchedAt < LIST_CACHE_TTL_MS) {
+    return allUsersCache.data;
+  }
+  try {
+    const snap = await usersCol.get();
+    const data = snap.docs.map((d) => d.data() as UserProfile);
+    allUsersCache = { data, fetchedAt: nowMs };
+    for (const u of data) {
+      userProfileCache.set(u.uid, { profile: u, fetchedAt: nowMs });
+    }
+    return data;
+  } catch (err) {
+    if (allUsersCache && isQuotaError(err)) {
+      return allUsersCache.data;
+    }
+    throw err;
+  }
 }
 
 export async function setUserBan(uid: string, isBanned: boolean, reason: string | null): Promise<void> {
+  const banReason = isBanned ? reason || '違反遊戲規章' : null;
   await usersCol.doc(uid).set(
     {
       isBanned,
-      banReason: isBanned ? reason || '違反遊戲規章' : null,
+      banReason,
     },
     { merge: true },
   );
+  const cached = userProfileCache.get(uid);
+  if (cached) {
+    cached.profile = { ...cached.profile, isBanned, banReason };
+    cached.fetchedAt = Date.now();
+  }
+  allUsersCache = null;
 }
 
+const ownerCharsCache = new Map<string, { docs: CharacterDoc[]; fetchedAt: number }>();
+
 export async function listCharactersByOwner(ownerId: string): Promise<CharacterDoc[]> {
-  const snap = await charsCol.where('ownerId', '==', ownerId).get();
-  return snap.docs
-    .map((d) => d.data() as CharacterDoc)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const nowMs = Date.now();
+  if (allCharsCache && nowMs - allCharsCache.fetchedAt < LIST_CACHE_TTL_MS) {
+    return allCharsCache.data
+      .filter((c) => c.ownerId === ownerId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+  const cachedOwner = ownerCharsCache.get(ownerId);
+  if (cachedOwner && nowMs - cachedOwner.fetchedAt < LIST_CACHE_TTL_MS) {
+    return cachedOwner.docs;
+  }
+  try {
+    const snap = await charsCol.where('ownerId', '==', ownerId).get();
+    const docs = snap.docs
+      .map((d) => d.data() as CharacterDoc)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    ownerCharsCache.set(ownerId, { docs, fetchedAt: nowMs });
+    for (const c of docs) {
+      charByIdCache.set(c.id, { doc: c, fetchedAt: nowMs });
+    }
+    return docs;
+  } catch (err) {
+    if (cachedOwner && isQuotaError(err)) {
+      return cachedOwner.docs;
+    }
+    throw err;
+  }
 }
 
 export async function findCharacterById(id: string): Promise<CharacterDoc | null> {
-  const snap = await charsCol.doc(id).get();
-  return snap.exists ? (snap.data() as CharacterDoc) : null;
+  const nowMs = Date.now();
+  const cached = charByIdCache.get(id);
+  if (cached && nowMs - cached.fetchedAt < 10_000) {
+    return cached.doc;
+  }
+  try {
+    const snap = await charsCol.doc(id).get();
+    if (!snap.exists) return null;
+    const doc = snap.data() as CharacterDoc;
+    charByIdCache.set(id, { doc, fetchedAt: nowMs });
+    return doc;
+  } catch (err) {
+    if (cached && isQuotaError(err)) {
+      return cached.doc;
+    }
+    throw err;
+  }
 }
 
 export async function findCharacterByName(name: string): Promise<CharacterDoc | null> {
@@ -184,11 +306,27 @@ export async function findCharacterByName(name: string): Promise<CharacterDoc | 
   return snap.empty ? null : (snap.docs[0].data() as CharacterDoc);
 }
 
-export async function listAllCharacters(): Promise<CharacterDoc[]> {
-  const snap = await charsCol.get();
-  return snap.docs
-    .map((d) => d.data() as CharacterDoc)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+export async function listAllCharacters(forceFresh = false): Promise<CharacterDoc[]> {
+  const nowMs = Date.now();
+  if (!forceFresh && allCharsCache && nowMs - allCharsCache.fetchedAt < LIST_CACHE_TTL_MS) {
+    return allCharsCache.data;
+  }
+  try {
+    const snap = await charsCol.get();
+    const data = snap.docs
+      .map((d) => d.data() as CharacterDoc)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    allCharsCache = { data, fetchedAt: nowMs };
+    for (const c of data) {
+      charByIdCache.set(c.id, { doc: c, fetchedAt: nowMs });
+    }
+    return data;
+  } catch (err) {
+    if (allCharsCache && isQuotaError(err)) {
+      return allCharsCache.data;
+    }
+    throw err;
+  }
 }
 
 export async function createCharacterDoc(params: {
@@ -233,14 +371,31 @@ export async function createCharacterDoc(params: {
   };
 
   await charsCol.doc(id).set(doc);
+  charByIdCache.set(id, { doc, fetchedAt: Date.now() });
+  ownerCharsCache.delete(params.ownerId);
+  allCharsCache = null;
   return doc;
 }
 
 export async function saveCharacterDoc(doc: Partial<CharacterDoc> & { id: string }): Promise<void> {
+  const updatedAt = new Date().toISOString();
+  const existing = charByIdCache.get(doc.id);
+  if (existing) {
+    existing.doc = { ...existing.doc, ...doc, updatedAt };
+    existing.fetchedAt = Date.now();
+    const ownerEntry = ownerCharsCache.get(existing.doc.ownerId);
+    if (ownerEntry) {
+      ownerEntry.docs = ownerEntry.docs.map((c) => (c.id === doc.id ? existing.doc : c));
+      ownerEntry.fetchedAt = Date.now();
+    }
+  }
+  if (allCharsCache) {
+    allCharsCache.data = allCharsCache.data.map((c) => (c.id === doc.id ? { ...c, ...doc, updatedAt } : c));
+  }
   await charsCol.doc(doc.id).set(
     {
       ...doc,
-      updatedAt: new Date().toISOString(),
+      updatedAt,
     },
     { merge: true },
   );
@@ -290,12 +445,29 @@ export async function insertEventLogDoc(
     createdAt: new Date().toISOString(),
   };
   await logsCol.doc(id).set(entry);
+  if (recentLogsCache) {
+    recentLogsCache.data = [entry, ...recentLogsCache.data].slice(0, 60);
+    recentLogsCache.fetchedAt = Date.now();
+  }
   return entry;
 }
 
-export async function getRecentEventLogsDoc(limit = 40): Promise<EventLogEntry[]> {
-  const snap = await logsCol.orderBy('createdAt', 'desc').limit(limit).get();
-  return snap.docs.map((d) => d.data() as EventLogEntry);
+export async function getRecentEventLogsDoc(limit = 40, forceFresh = false): Promise<EventLogEntry[]> {
+  const nowMs = Date.now();
+  if (!forceFresh && recentLogsCache && nowMs - recentLogsCache.fetchedAt < LIST_CACHE_TTL_MS) {
+    return recentLogsCache.data.slice(0, limit);
+  }
+  try {
+    const snap = await logsCol.orderBy('createdAt', 'desc').limit(Math.max(limit, 40)).get();
+    const data = snap.docs.map((d) => d.data() as EventLogEntry);
+    recentLogsCache = { data, fetchedAt: nowMs };
+    return data.slice(0, limit);
+  } catch (err) {
+    if (recentLogsCache && isQuotaError(err)) {
+      return recentLogsCache.data.slice(0, limit);
+    }
+    throw err;
+  }
 }
 
 export function addItemToInventoryArray(

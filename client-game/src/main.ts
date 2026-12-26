@@ -557,7 +557,7 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
   // Socket Event Listeners
   socket.on('connect', async () => {
     try {
-      const idToken = await client.getIdToken();
+      const idToken = await client.getIdToken(true);
       socket.emit('auth:join', { idToken, characterId }, (res) => {
         if (!res?.ok) {
           window.removeEventListener('resize', onResize);

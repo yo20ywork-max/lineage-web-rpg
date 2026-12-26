@@ -219,12 +219,12 @@ export class GameWorld {
     this.tickTimer = setInterval(() => this.tick(), WORLD_TICK_MS);
     this.saveTimer = setInterval(() => {
       void this.saveDirtyPlayers();
-    }, 5000);
+    }, 15000);
     this.adminMetricsTimer = setInterval(() => {
       if (this.adminNs.sockets.size > 0) {
         void this.pushAdminMetrics();
       }
-    }, 3000);
+    }, 10000);
   }
 
   stop(): void {
