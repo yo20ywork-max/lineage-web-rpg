@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ServerConfig } from '@lineage/shared';
-import { Save, Zap } from 'lucide-react';
+import { Flame, Save } from 'lucide-react';
 import { adminApi } from '../services/adminApi';
 
 interface Props {
@@ -32,7 +32,7 @@ export function ConfigPanel({ config, onConfigUpdated, onNotify }: Props) {
       });
       onConfigUpdated(updated);
       onNotify(
-        `全服數值已熱更新生效：經驗 ${updated.expRate}x、掉寶 ${updated.dropRate}x、過安定衝裝率 ${updated.enchantBaseSuccessRate}%！`,
+        `世界法則已即時生效：經驗 ${updated.expRate}x、掉寶 ${updated.dropRate}x、過安定衝裝率 ${updated.enchantBaseSuccessRate}%。`,
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '儲存失敗', true);
@@ -42,28 +42,28 @@ export function ConfigPanel({ config, onConfigUpdated, onNotify }: Props) {
   };
 
   return (
-    <div className="max-w-2xl rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-      <div className="mb-5 flex items-center gap-2.5 border-b border-slate-100 pb-4">
-        <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
-          <Zap className="h-5 w-5" />
+    <div className="aden-panel max-w-2xl p-6">
+      <div className="mb-5 flex items-center gap-3 border-b border-[#4a3820] pb-4">
+        <span className="inline-flex h-10 w-10 items-center justify-center rounded-sm border border-[#cfa85a] bg-[#2e210e] text-[#f0cf72]">
+          <Flame className="h-5 w-5" />
         </span>
         <div>
-          <h3 className="text-base font-bold text-slate-900">全服數值熱調整</h3>
-          <p className="text-xs text-slate-500">修改後立即套用至下一次打怪與衝裝判定並持久保存，免重啟伺服器</p>
+          <h3 className="text-base font-bold tracking-wide text-[#f2dba2]">亞丁世界法則熱調校</h3>
+          <p className="text-xs text-[#9e8e74]">修改後立即套用至下一次戰鬥與衝裝判定並持久化保存，無需重啟伺服器</p>
         </div>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-5">
-        <div>
-          <div className="mb-1.5 flex items-center justify-between">
-            <label className="text-sm font-semibold text-slate-800">全服經驗倍率 (EXP Rate)</label>
+        <div className="aden-inset p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <label className="text-sm font-bold text-[#ece0c6]">全服經驗倍率 (EXP Rate)</label>
             <div className="flex gap-1.5">
               {[1, 2, 5, 10].map((v) => (
                 <button
                   key={v}
                   type="button"
                   onClick={() => setExpRate(String(v))}
-                  className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  className="aden-btn px-2.5 py-0.5 text-xs"
                 >
                   {v}x
                 </button>
@@ -77,20 +77,20 @@ export function ConfigPanel({ config, onConfigUpdated, onNotify }: Props) {
             max="50"
             value={expRate}
             onChange={(e) => setExpRate(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+            className="aden-input"
           />
         </div>
 
-        <div>
-          <div className="mb-1.5 flex items-center justify-between">
-            <label className="text-sm font-semibold text-slate-800">全服掉寶倍率 (Drop Rate)</label>
+        <div className="aden-inset p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <label className="text-sm font-bold text-[#ece0c6]">全服掉寶倍率 (Drop Rate)</label>
             <div className="flex gap-1.5">
               {[1, 2, 3, 5].map((v) => (
                 <button
                   key={v}
                   type="button"
                   onClick={() => setDropRate(String(v))}
-                  className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  className="aden-btn px-2.5 py-0.5 text-xs"
                 >
                   {v}x
                 </button>
@@ -104,20 +104,20 @@ export function ConfigPanel({ config, onConfigUpdated, onNotify }: Props) {
             max="20"
             value={dropRate}
             onChange={(e) => setDropRate(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+            className="aden-input"
           />
         </div>
 
-        <div>
-          <div className="mb-1.5 flex items-center justify-between">
-            <label className="text-sm font-semibold text-slate-800">過安定值衝裝基礎成功率 (%)</label>
+        <div className="aden-inset p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <label className="text-sm font-bold text-[#ece0c6]">過安定值衝裝基礎成功率 (%)</label>
             <div className="flex gap-1.5">
               {[25, 33, 50, 100].map((v) => (
                 <button
                   key={v}
                   type="button"
                   onClick={() => setEnchantRate(String(v))}
-                  className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  className="aden-btn px-2.5 py-0.5 text-xs"
                 >
                   {v}%
                 </button>
@@ -131,20 +131,20 @@ export function ConfigPanel({ config, onConfigUpdated, onNotify }: Props) {
             max="100"
             value={enchantRate}
             onChange={(e) => setEnchantRate(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+            className="aden-input"
           />
-          <p className="mt-1 text-xs text-slate-500">
-            武器安定值 +6、防具安定值 +4 內皆為 100% 成功；超過安定值後以此基礎機率遞減判定，失敗則裝備蒸發。
+          <p className="mt-2 text-xs text-[#9e8e74]">
+            武器安定值 +6、防具安定值 +4 內維持 100% 成功；超過安定值後以此基礎機率逐階遞減，失敗裝備將蒸發碎裂。
           </p>
         </div>
 
         <button
           type="submit"
           disabled={saving}
-          className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+          className="aden-btn aden-btn-primary px-6 py-2.5 text-sm"
         >
           <Save className="h-4 w-4" />
-          {saving ? '儲存套用中...' : '儲存並立即熱套用'}
+          {saving ? '刻錄法則中...' : '儲存並立即套用至亞丁世界'}
         </button>
       </form>
     </div>

@@ -104,6 +104,27 @@ export function createAdminRouter(world: GameWorld): Router {
     }
   });
 
+  router.post('/players/:id/teleport', async (req: Request, res: Response) => {
+    try {
+      const charId = String(req.params.id);
+      const x = Number(req.body?.x);
+      const y = Number(req.body?.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        res.status(400).json({ error: '請提供有效的 X 與 Y 目標座標。' });
+        return;
+      }
+      const result = await world.adminTeleportPlayer(charId, x, y);
+      if (!result.ok) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true, x: result.x, y: result.y, players: await world.getAdminPlayersList() });
+    } catch (err) {
+      console.error('[admin/teleport]', err);
+      res.status(500).json({ error: '傳送玩家失敗。' });
+    }
+  });
+
   router.post('/players/:id/kick', async (req: Request, res: Response) => {
     try {
       const charId = String(req.params.id);
@@ -170,8 +191,8 @@ export function createAdminRouter(world: GameWorld): Router {
 
   router.post('/spawn-boss', async (req: Request, res: Response) => {
     try {
-      const x = Number(req.body?.x ?? 30);
-      const y = Number(req.body?.y ?? 17);
+      const x = Number(req.body?.x ?? 10036);
+      const y = Number(req.body?.y ?? 10000);
       const result = await world.adminSpawnDeathKnight(x, y);
       if (!result.ok) {
         res.status(400).json({ error: result.error });

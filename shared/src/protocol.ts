@@ -57,6 +57,7 @@ export interface ClientToServerEvents {
   'player:setAutoPotion': (payload: { enabled: boolean; threshold: number }) => void;
   'player:setHotbar': (payload: { hotbar: HotbarSlot[] }) => void;
   'player:togglePvp': (payload: { enabled: boolean }) => void;
+  'player:teleport': (payload: { destinationId: string }) => void;
   'player:respawn': () => void;
   'chat:send': (payload: { message: string }) => void;
 }

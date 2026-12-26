@@ -90,6 +90,21 @@ export class AdminApiClient {
     return data.players as AdminPlayerSummary[];
   }
 
+  async teleportPlayer(
+    charId: string,
+    x: number,
+    y: number,
+  ): Promise<{ ok: boolean; x: number; y: number; players: AdminPlayerSummary[] }> {
+    const res = await fetch(`${ADMIN_API_BASE}/api/admin/players/${charId}/teleport`, {
+      method: 'POST',
+      headers: await this.headers(),
+      body: JSON.stringify({ x, y }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '傳送玩家失敗');
+    return data as { ok: boolean; x: number; y: number; players: AdminPlayerSummary[] };
+  }
+
   async kickPlayer(charId: string, reason: string): Promise<void> {
     const res = await fetch(`${ADMIN_API_BASE}/api/admin/players/${charId}/kick`, {
       method: 'POST',

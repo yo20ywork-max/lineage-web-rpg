@@ -1,6 +1,16 @@
 import { useEffect, useState } from 'react';
-import { CLASSES, getItemTemplate, ITEM_LIST, type AdminPlayerSummary } from '@lineage/shared';
-import { Ban, Gift, LogOut, RefreshCw, Save, ShieldCheck, Sliders } from 'lucide-react';
+import {
+  CLASSES,
+  getItemTemplate,
+  getRegionNameAt,
+  ITEM_LIST,
+  MAP_HEIGHT,
+  MAP_WIDTH,
+  WORLD_BORDER_MARGIN,
+  WORLD_LANDMARKS,
+  type AdminPlayerSummary,
+} from '@lineage/shared';
+import { Ban, Compass, Gift, LogOut, RefreshCw, Save, ShieldCheck, Sliders } from 'lucide-react';
 import { adminApi } from '../services/adminApi';
 
 interface Props {
@@ -18,6 +28,9 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
   const [editHp, setEditHp] = useState('');
   const [editMp, setEditMp] = useState('');
   const [editAlignment, setEditAlignment] = useState('');
+
+  const [tpX, setTpX] = useState('10000');
+  const [tpY, setTpY] = useState('10000');
 
   const [grantItemId, setGrantItemId] = useState('scr_weapon');
   const [grantQty, setGrantQty] = useState('3');
@@ -59,9 +72,21 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
         alignment: Number(editAlignment),
       });
       onPlayersChange(updated);
-      onNotify(`已即時更新【${selected.name}】的角色數值並同步存檔！`);
+      onNotify(`已即時更新【${selected.name}】的角色數值並同步存檔。`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '修改失敗', true);
+    }
+  };
+
+  const handleTeleportPlayer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected) return;
+    try {
+      const res = await adminApi.teleportPlayer(selected.id, Number(tpX), Number(tpY));
+      onPlayersChange(res.players);
+      onNotify(`已將【${selected.name}】空間傳送至 (${res.x}, ${res.y})。`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : '傳送玩家失敗', true);
     }
   };
 
@@ -77,7 +102,7 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
       );
       onPlayersChange(updated);
       const itemName = getItemTemplate(grantItemId)?.name ?? grantItemId;
-      onNotify(`已即時派發【${itemName}】x${grantQty} 給【${selected.name}】！`);
+      onNotify(`已即時派發【${itemName}】x${grantQty} 給【${selected.name}】。`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '派發道具失敗', true);
     }
@@ -86,10 +111,10 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
   const handleKick = async () => {
     if (!selected) return;
     try {
-      await adminApi.kickPlayer(selected.id, 'GM 管理員從後台將您請離伺服器。');
+      await adminApi.kickPlayer(selected.id, '王國中樞管理官已將您請離伺服器。');
       const list = await adminApi.getPlayers();
       onPlayersChange(list);
-      onNotify(`已將【${selected.name}】踢下線。`);
+      onNotify(`已將【${selected.name}】強制離線。`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '踢人失敗', true);
     }
@@ -102,7 +127,7 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
       const updated = await adminApi.banAccount(
         selected.ownerId,
         nextBan,
-        nextBan ? 'GM 後台手動封鎖' : undefined,
+        nextBan ? '王國中樞手動封鎖' : undefined,
       );
       onPlayersChange(updated);
       onNotify(`帳號 ${selected.email || selected.displayName} 已${nextBan ? '封鎖' : '解除封鎖'}。`);
@@ -115,18 +140,14 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
 
   return (
     <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-      {/* Left: Player Table */}
-      <div className="rounded-xl border border-slate-200 bg-white shadow-sm xl:col-span-7">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+      {/* Left: Adventurer Roster Table */}
+      <div className="aden-panel xl:col-span-7">
+        <div className="flex items-center justify-between border-b border-[#4a3820] px-5 py-4">
           <div>
-            <h3 className="text-base font-bold text-slate-900">全服玩家列表</h3>
-            <p className="text-xs text-slate-500">點選任一玩家即可於右側即時修改數值、發送武防卷或封鎖</p>
+            <h3 className="text-base font-bold tracking-wide text-[#f2dba2]">全服冒險者名冊</h3>
+            <p className="text-xs text-[#9e8e74]">點選任一冒險者即可於右側即時修改數值、空間傳送、派發武防卷或懲處</p>
           </div>
-          <button
-            onClick={handleRefresh}
-            disabled={refreshing}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
+          <button onClick={handleRefresh} disabled={refreshing} className="aden-btn px-3 py-1.5 text-xs">
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             重新整理
           </button>
@@ -134,17 +155,17 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+            <thead className="border-b border-[#4a3820] bg-[#120e0b] text-xs font-bold tracking-wider text-[#b8a27d]">
               <tr>
                 <th className="px-4 py-3">狀態</th>
                 <th className="px-4 py-3">角色 / 帳號</th>
                 <th className="px-4 py-3">職業 / 等級</th>
                 <th className="px-4 py-3">金幣</th>
-                <th className="px-4 py-3">座標</th>
+                <th className="px-4 py-3">位置座標</th>
                 <th className="px-4 py-3">正義值</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-[#332718]">
               {players.map((p) => {
                 const isSelected = selected?.id === p.id;
                 return (
@@ -152,41 +173,54 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
                     key={p.id}
                     onClick={() => setSelectedId(p.id)}
                     className={`cursor-pointer transition-colors ${
-                      isSelected ? 'bg-indigo-50/70' : 'hover:bg-slate-50'
+                      isSelected
+                        ? 'bg-[#2e2212]/90 shadow-[inset_3px_0_0_#cfa85a]'
+                        : 'hover:bg-[#1c1610]'
                     }`}
                   >
                     <td className="px-4 py-3">
                       {p.isBanned ? (
-                        <span className="inline-flex items-center rounded-full bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-700">
+                        <span className="inline-flex items-center rounded-sm border border-[#a83630] bg-[#36110e] px-2 py-0.5 text-xs font-bold text-[#fca5a5]">
                           已封鎖
                         </span>
                       ) : p.online ? (
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                        <span className="inline-flex items-center gap-1.5 rounded-sm border border-[#3d7c56] bg-[#112a1c] px-2 py-0.5 text-xs font-bold text-[#6be09a]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#4ade80] shadow-[0_0_5px_#4ade80]" />
                           在線
                         </span>
                       ) : (
-                        <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-500">
+                        <span className="inline-flex items-center rounded-sm border border-[#4a3e30] bg-[#171310] px-2 py-0.5 text-xs text-[#8f7f67]">
                           離線
                         </span>
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      <div className="font-bold text-slate-900">{p.name}</div>
-                      <div className="text-xs text-slate-500">{p.email || p.displayName}</div>
+                      <div className="font-bold text-[#f2e2c4]">{p.name}</div>
+                      <div className="text-xs text-[#8f7f67]">{p.email || p.displayName}</div>
                     </td>
                     <td className="px-4 py-3">
-                      <span className="font-medium text-slate-800">{CLASSES[p.classType].name}</span>
-                      <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-700">
+                      <span className="font-semibold text-[#e6d5b8]">{CLASSES[p.classType].name}</span>
+                      <span className="ml-1.5 rounded-sm border border-[#5c4627] bg-[#1c160f] px-1.5 py-0.5 text-xs font-bold text-[#e8c468]">
                         Lv.{p.level}
                       </span>
                     </td>
-                    <td className="px-4 py-3 font-semibold text-amber-700">{p.gold.toLocaleString()}</td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-600">
-                      ({p.x}, {p.y})
+                    <td className="px-4 py-3 font-bold text-[#f0cf72]">{p.gold.toLocaleString()}</td>
+                    <td className="px-4 py-3 text-xs text-[#b8a586]">
+                      <div>
+                        ({Math.round(p.x)}, {Math.round(p.y)})
+                      </div>
+                      <div className="text-[10px] text-[#85765f]">{getRegionNameAt(p.x, p.y)}</div>
                     </td>
-                    <td className="px-4 py-3 font-semibold">
-                      <span className={p.alignment < 0 ? 'text-rose-600' : p.alignment > 0 ? 'text-sky-600' : 'text-slate-600'}>
+                    <td className="px-4 py-3 font-bold">
+                      <span
+                        className={
+                          p.alignment < 0
+                            ? 'text-[#f0766e]'
+                            : p.alignment >= 1000
+                              ? 'text-[#84bdf5]'
+                              : 'text-[#d8cab0]'
+                        }
+                      >
                         {p.alignment}
                       </span>
                     </td>
@@ -198,227 +232,272 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
         </div>
       </div>
 
-      {/* Right: Live Intervention Panel */}
+      {/* Right: Intervention Console */}
       <div className="space-y-5 xl:col-span-5">
         {!selected ? (
-          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-slate-500">
-            請從左側選擇一位玩家
+          <div className="aden-panel p-8 text-center text-sm text-[#9e8e74]">
+            請從左側名冊點選一位冒險者進行即時干預。
           </div>
         ) : (
           <>
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Character Summary & Equipped Gear */}
+            <div className="aden-panel p-5">
+              <div className="flex items-start justify-between gap-3 border-b border-[#4a3820] pb-4">
                 <div>
                   <div className="flex items-center gap-2">
-                    <h3 className="text-lg font-bold text-slate-900">{selected.name}</h3>
-                    <span className="rounded bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700">
-                      {CLASSES[selected.classType].name} Lv.{selected.level}
+                    <h4 className="text-lg font-bold text-[#f4dfa8]">{selected.name}</h4>
+                    <span className="rounded-sm border border-[#75592e] bg-[#241b10] px-2 py-0.5 text-xs font-bold text-[#e8c468]">
+                      Lv.{selected.level} {CLASSES[selected.classType].name}
                     </span>
                   </div>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    帳號：{selected.email || selected.displayName} ｜ 座標 ({selected.x}, {selected.y}) ｜ HP {selected.hp}/{selected.maxHp} ｜ MP{' '}
+                  <div className="mt-1 text-xs text-[#9e8e74]">
+                    帳號：{selected.email || selected.displayName} ｜ HP {selected.hp}/{selected.maxHp} ｜ MP{' '}
                     {selected.mp}/{selected.maxMp}
-                  </p>
+                  </div>
                 </div>
                 <div className="flex gap-2">
                   <button
-                    type="button"
                     onClick={handleKick}
                     disabled={!selected.online}
-                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-40"
+                    className="aden-btn px-2.5 py-1.5 text-xs"
                   >
                     <LogOut className="h-3.5 w-3.5" />
                     踢下線
                   </button>
                   <button
-                    type="button"
                     onClick={handleToggleBan}
-                    className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                      selected.isBanned
-                        ? 'border border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                        : 'border border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                    className={`aden-btn px-2.5 py-1.5 text-xs ${
+                      selected.isBanned ? 'aden-btn-emerald' : 'aden-btn-crimson'
                     }`}
                   >
                     {selected.isBanned ? <ShieldCheck className="h-3.5 w-3.5" /> : <Ban className="h-3.5 w-3.5" />}
-                    {selected.isBanned ? '解除封鎖' : '封鎖帳號'}
+                    {selected.isBanned ? '解封' : '封鎖'}
                   </button>
                 </div>
               </div>
 
-              <div className="mt-4 border-t border-slate-100 pt-3">
-                <div className="mb-2 text-xs font-semibold text-slate-500">
-                  裝備欄與背包內容 ({selected.inventory.length} 項)
-                </div>
-                <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto">
-                  {selected.inventory.map((item) => {
-                    const tpl = getItemTemplate(item.itemTemplateId);
-                    return (
-                      <span
-                        key={item.id}
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium ${
-                          item.isEquipped
-                            ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
-                            : 'border-slate-200 bg-slate-50 text-slate-700'
-                        }`}
-                      >
-                        {item.isEquipped && <span className="text-[10px] font-bold text-indigo-600">[穿戴]</span>}
-                        {item.enchantLevel > 0 ? `+${item.enchantLevel} ` : ''}
-                        {tpl?.name ?? item.itemTemplateId}
-                        {item.quantity > 1 ? ` x${item.quantity}` : ''}
-                      </span>
-                    );
-                  })}
+              <div className="mt-3">
+                <div className="mb-1.5 text-xs font-bold text-[#b8a27d]">已穿戴裝備</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(() => {
+                    const equippedItems = selected.inventory.filter((i) => i.isEquipped);
+                    if (equippedItems.length === 0) {
+                      return <span className="text-xs text-[#7c6e58]">未穿戴任何裝備</span>;
+                    }
+                    return equippedItems.map((eq) => {
+                      const tpl = getItemTemplate(eq.itemTemplateId);
+                      return (
+                        <span
+                          key={eq.id}
+                          className={`rounded-sm border px-2 py-0.5 text-xs font-bold ${
+                            eq.enchantLevel >= 7
+                              ? 'border-[#d4af52] bg-[#2e230e] text-[#fce288]'
+                              : 'border-[#5c4627] bg-[#17130e] text-[#e6d5b8]'
+                          }`}
+                        >
+                          {eq.enchantLevel > 0 ? `+${eq.enchantLevel} ` : ''}
+                          {tpl?.name ?? eq.itemTemplateId}
+                        </span>
+                      );
+                    });
+                  })()}
                 </div>
               </div>
             </div>
 
-            <form onSubmit={handleGrantItem} className="rounded-xl border border-indigo-200 bg-white p-5 shadow-sm">
-              <div className="mb-3 flex items-center gap-2">
-                <Gift className="h-5 w-5 text-indigo-600" />
-                <h4 className="text-sm font-bold text-slate-900">即時發送道具 / 武防卷（立即送達玩家背包）</h4>
+            {/* Instant GM Teleport */}
+            <div className="aden-panel p-5">
+              <div className="mb-3 flex items-center gap-2 border-b border-[#4a3820] pb-2.5">
+                <Compass className="h-4 w-4 text-[#84bdf5]" />
+                <h4 className="text-sm font-bold text-[#f2dba2]">空間傳送玩家至任意座標</h4>
               </div>
+              <form onSubmit={handleTeleportPlayer} className="space-y-3">
+                <div className="flex flex-wrap gap-1.5">
+                  {WORLD_LANDMARKS.map((lm) => (
+                    <button
+                      key={lm.id}
+                      type="button"
+                      onClick={() => {
+                        setTpX(String(lm.x));
+                        setTpY(String(lm.y));
+                      }}
+                      className="aden-btn px-2 py-1 text-[11px]"
+                    >
+                      {lm.name}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-1 block text-xs text-[#a8967a]">目標 X</label>
+                    <input
+                      type="number"
+                      min={WORLD_BORDER_MARGIN + 2}
+                      max={MAP_WIDTH - WORLD_BORDER_MARGIN - 2}
+                      value={tpX}
+                      onChange={(e) => setTpX(e.target.value)}
+                      className="aden-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-[#a8967a]">目標 Y</label>
+                    <input
+                      type="number"
+                      min={WORLD_BORDER_MARGIN + 2}
+                      max={MAP_HEIGHT - WORLD_BORDER_MARGIN - 2}
+                      value={tpY}
+                      onChange={(e) => setTpY(e.target.value)}
+                      className="aden-input"
+                    />
+                  </div>
+                </div>
+                <button type="submit" className="aden-btn aden-btn-primary w-full py-2 text-xs">
+                  <Compass className="h-3.5 w-3.5" />
+                  立即傳送【{selected.name}】至 ({tpX}, {tpY})
+                </button>
+              </form>
+            </div>
 
-              <div className="mb-3 flex flex-wrap gap-1.5">
-                {[
-                  { id: 'scr_weapon', label: '武卷' },
-                  { id: 'scr_armor', label: '防卷' },
-                  { id: 'pot_red', label: '紅水' },
-                  { id: 'pot_orange', label: '橙水' },
-                  { id: 'wpn_dk_flameblade', label: '死騎烈炎劍' },
-                ].map((q) => (
-                  <button
-                    key={q.id}
-                    type="button"
-                    onClick={() => setGrantItemId(q.id)}
-                    className={`rounded-full px-2.5 py-1 text-xs font-semibold transition ${
-                      grantItemId === q.id
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
-                  >
-                    {q.label}
-                  </button>
-                ))}
+            {/* Instant Grant Item */}
+            <div className="aden-panel p-5">
+              <div className="mb-3 flex items-center gap-2 border-b border-[#4a3820] pb-2.5">
+                <Gift className="h-4 w-4 text-[#f0cf72]" />
+                <h4 className="text-sm font-bold text-[#f2dba2]">即時派發道具與武防卷</h4>
               </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="sm:col-span-3">
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">選擇道具</label>
+              <form onSubmit={handleGrantItem} className="space-y-3">
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { id: 'scr_weapon', label: '武卷 x5', qty: '5' },
+                    { id: 'scr_armor', label: '防卷 x5', qty: '5' },
+                    { id: 'pot_red', label: '紅水 x30', qty: '30' },
+                    { id: 'wpn_dk_flameblade', label: '死亡騎士炎劍', qty: '1' },
+                  ].map((q) => (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => {
+                        setGrantItemId(q.id);
+                        setGrantQty(q.qty);
+                      }}
+                      className="aden-btn px-2 py-1 text-[11px]"
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-[#a8967a]">選擇道具</label>
                   <select
                     value={grantItemId}
                     onChange={(e) => setGrantItemId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+                    className="aden-input"
                   >
                     {ITEM_LIST.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name} ({item.id})
+                      <option key={item.id} value={item.id} className="bg-[#120e0b] text-[#ece0c6]">
+                        {item.name}（{item.category}）
                       </option>
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">數量</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={99}
-                    value={grantQty}
-                    onChange={(e) => setGrantQty(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-1 block text-xs text-[#a8967a]">數量</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={99}
+                      value={grantQty}
+                      onChange={(e) => setGrantQty(e.target.value)}
+                      className="aden-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-[#a8967a]">強化值 (+0~+12)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={12}
+                      disabled={selectedGrantTpl?.stackable}
+                      value={selectedGrantTpl?.stackable ? '0' : grantEnchant}
+                      onChange={(e) => setGrantEnchant(e.target.value)}
+                      className="aden-input disabled:opacity-45"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">強化值 (+N)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={12}
-                    disabled={selectedGrantTpl?.stackable}
-                    value={selectedGrantTpl?.stackable ? '0' : grantEnchant}
-                    onChange={(e) => setGrantEnchant(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
-                  />
-                </div>
-                <div className="flex items-end">
-                  <button
-                    type="submit"
-                    className="w-full rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
-                  >
-                    立即派發
-                  </button>
-                </div>
-              </div>
-            </form>
+                <button type="submit" className="aden-btn aden-btn-primary w-full py-2 text-xs">
+                  <Gift className="h-3.5 w-3.5" />
+                  立即派發至【{selected.name}】行囊
+                </button>
+              </form>
+            </div>
 
-            <form onSubmit={handleModifyStats} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="mb-3 flex items-center gap-2">
-                <Sliders className="h-5 w-5 text-slate-700" />
-                <h4 className="text-sm font-bold text-slate-900">即時修改玩家數值（線上立即生效）</h4>
+            {/* Instant Modify Stats */}
+            <div className="aden-panel p-5">
+              <div className="mb-3 flex items-center gap-2 border-b border-[#4a3820] pb-2.5">
+                <Sliders className="h-4 w-4 text-[#cfa85a]" />
+                <h4 className="text-sm font-bold text-[#f2dba2]">即時修改角色數值</h4>
               </div>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">等級 (Lv)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={99}
-                    value={editLevel}
-                    onChange={(e) => setEditLevel(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                  />
+              <form onSubmit={handleModifyStats} className="space-y-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-1 block text-xs text-[#a8967a]">等級 (1~99)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={99}
+                      value={editLevel}
+                      onChange={(e) => setEditLevel(e.target.value)}
+                      className="aden-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-[#a8967a]">金幣</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={editGold}
+                      onChange={(e) => setEditGold(e.target.value)}
+                      className="aden-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-[#a8967a]">目前 HP</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={editHp}
+                      onChange={(e) => setEditHp(e.target.value)}
+                      className="aden-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-[#a8967a]">目前 MP</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={editMp}
+                      onChange={(e) => setEditMp(e.target.value)}
+                      className="aden-input"
+                    />
+                  </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">金幣 (Gold)</label>
+                  <label className="mb-1 block text-xs text-[#a8967a]">正義值 (-32767 ~ 32767)</label>
                   <input
                     type="number"
-                    min={0}
-                    value={editGold}
-                    onChange={(e) => setEditGold(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">正義值</label>
-                  <input
-                    type="number"
-                    min={-32768}
+                    min={-32767}
                     max={32767}
                     value={editAlignment}
                     onChange={(e) => setEditAlignment(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                    className="aden-input"
                   />
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">目前 HP</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={editHp}
-                    onChange={(e) => setEditHp(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">目前 MP</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={editMp}
-                    onChange={(e) => setEditMp(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                  />
-                </div>
-                <div className="flex items-end">
-                  <button
-                    type="submit"
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-1.5 text-sm font-semibold text-white hover:bg-slate-800"
-                  >
-                    <Save className="h-4 w-4" />
-                    套用修改
-                  </button>
-                </div>
-              </div>
-            </form>
+                <button type="submit" className="aden-btn aden-btn-primary w-full py-2 text-xs">
+                  <Save className="h-3.5 w-3.5" />
+                  套用修改並即時同步
+                </button>
+              </form>
+            </div>
           </>
         )}
       </div>

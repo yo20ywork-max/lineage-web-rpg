@@ -1,7 +1,7 @@
 import { collection, onSnapshot, query, where, type Unsubscribe } from 'firebase/firestore';
 import {
   CLASSES,
-  getWorldMap,
+  FIXED_LANDMARK_SPAWNS,
   MONSTERS,
   SKILLS,
   WORLD_NPCS,
@@ -159,9 +159,9 @@ export class LoginScreen {
             <canvas id="preview-minimap" width="152" height="152"></canvas>
           </div>
           <div class="quick-menu-row">
-            <button type="button" id="btn-scenic-village" class="medieval-btn ${this.scenicZone === 'village' ? 'primary' : ''}">🏰 說話之島村莊</button>
-            <button type="button" id="btn-scenic-wild" class="medieval-btn ${this.scenicZone === 'wilderness' ? 'primary' : ''}">💀 古魯丁野外／死騎</button>
-            <button type="button" id="btn-scenic-back" class="medieval-btn primary">🔐 登入開始冒險</button>
+            <button type="button" id="btn-scenic-village" class="medieval-btn ${this.scenicZone === 'village' ? 'primary' : ''}">說話之島主城</button>
+            <button type="button" id="btn-scenic-wild" class="medieval-btn ${this.scenicZone === 'wilderness' ? 'primary' : ''}">深淵祭壇／死亡騎士</button>
+            <button type="button" id="btn-scenic-back" class="medieval-btn primary">登入開始冒險</button>
           </div>
         </div>
         ${
@@ -176,18 +176,18 @@ export class LoginScreen {
             </div>
 
             <div style="background:rgba(12,10,9,0.86);border:1px solid #594426;border-radius:3px;padding:12px;margin-bottom:14px;font-size:12px;color:#d6c7ae;line-height:1.65;">
-              <div style="color:#e8c468;font-weight:700;margin-bottom:4px;">四大經典職業・古魯丁野外討伐・武防卷衝裝</div>
-              <div>王族、騎士、妖精、法師自由創角；說話之島安全區補給、古魯丁野外擊殺史萊姆至死亡騎士 Boss，跨裝置即時同步保存角色與強化裝備！</div>
+              <div style="color:#e8c468;font-weight:700;margin-bottom:4px;">兩萬里無縫亞丁大陸・四大經典職業・武防卷衝裝</div>
+              <div>王族、騎士、妖精、法師自由創角；說話之島主城安全區補給與空間傳送、五大經典地標至深淵祭壇討伐死亡騎士，跨裝置即時同步保存。</div>
             </div>
 
             ${this.errorMsg ? `<div class="error-banner">${this.errorMsg}</div>` : ''}
 
             <button type="button" id="btn-google-signin" class="medieval-btn primary" style="width:100%;padding:12px;font-size:15px;display:flex;align-items:center;justify-content:center;gap:10px;" ${this.loading ? 'disabled' : ''}>
-              ${this.loading ? '正在驗證冒險者身分...' : '🔐 使用 Google 帳號登入並開始冒險'}
+              ${this.loading ? '正在驗證冒險者身分...' : '使用 Google 帳號登入並開始冒險'}
             </button>
 
             <button type="button" id="btn-scenic-preview" class="medieval-btn" style="width:100%;margin-top:8px;padding:8px;font-size:13px;">
-              👁️ 預覽亞丁大陸 2.5D 實景
+              預覽亞丁大陸 2.5D 實景
             </button>
 
             ${
@@ -205,7 +205,7 @@ export class LoginScreen {
             <div class="quick-accounts" style="text-align:center;">
               <div>支援手機、平板與電腦瀏覽器即時同步遊玩</div>
               <div style="margin-top:6px;">
-                <a href="${adminHref}" style="color:#e8c468;text-decoration:none;">🛡️ 前往 GM 管理後台</a>
+                <a href="${adminHref}" style="color:#e8c468;text-decoration:none;">前往 GM 王國中樞控制台</a>
               </div>
             </div>
           </div>
@@ -215,7 +215,7 @@ export class LoginScreen {
       </div>
     `;
 
-    // Render live animated 2.5D Talking Island / Gludin world behind the landing card
+    // Render live animated 2.5D Talking Island Capital / Abyssal Altar behind the landing card
     const previewCanvas = document.getElementById('preview-canvas') as HTMLCanvasElement;
     let previewMini = document.getElementById('preview-minimap') as HTMLCanvasElement | null;
     if (!previewMini) {
@@ -224,30 +224,48 @@ export class LoginScreen {
       previewMini.height = 152;
     }
     if (previewCanvas) {
-      const map = getWorldMap();
-      const scenicMonsters: MonsterState[] = map.monsterSpawns.map((sp) => {
-        const tpl = MONSTERS[sp.kind];
-        return {
-          id: sp.id,
-          kind: sp.kind,
-          name: tpl.name,
-          level: tpl.level,
-          hp: tpl.maxHp,
-          maxHp: tpl.maxHp,
-          x: sp.x,
-          y: sp.y,
-          facing: 1,
-          isBoss: tpl.isBoss,
+      const scenicMonsters: MonsterState[] = [
+        ...FIXED_LANDMARK_SPAWNS.map((sp) => {
+          const tpl = MONSTERS[sp.kind];
+          return {
+            id: sp.id,
+            kind: sp.kind,
+            name: tpl.name,
+            level: tpl.level,
+            hp: tpl.maxHp,
+            maxHp: tpl.maxHp,
+            x: sp.x,
+            y: sp.y,
+            facing: -1,
+            isBoss: tpl.isBoss,
+            isDead: false,
+            isAttacking: false,
+            stunUntil: 0,
+            targetPlayerId: null,
+          };
+        }),
+        {
+          id: 'scenic_skel_1',
+          kind: 'skeleton',
+          name: MONSTERS.skeleton.name,
+          level: MONSTERS.skeleton.level,
+          hp: MONSTERS.skeleton.maxHp,
+          maxHp: MONSTERS.skeleton.maxHp,
+          x: 10224,
+          y: 10217,
+          facing: -1,
+          isBoss: false,
           isDead: false,
+          isAttacking: false,
           stunUntil: 0,
           targetPlayerId: null,
-        };
-      });
-      // Showcase a Death Knight near East Gate in wilderness scenic mode so players can preview Boss scale
+        },
+      ];
+
       const camAnchor =
         this.scenicZone === 'village'
-          ? { x: 16, y: 15.5 }
-          : { x: 46, y: 46 };
+          ? { x: 10000, y: 10000 }
+          : { x: 10219, y: 10220 };
       const showcaseHeroes: PlayerPublicState[] =
         this.scenicZone === 'village'
           ? [
@@ -261,8 +279,8 @@ export class LoginScreen {
                 mp: 95,
                 maxMp: 95,
                 alignment: 3200,
-                x: 16,
-                y: 15.5,
+                x: 10000,
+                y: 10000,
                 facing: 1,
                 isMoving: false,
                 isAttacking: false,
@@ -281,8 +299,8 @@ export class LoginScreen {
                 mp: 150,
                 maxMp: 150,
                 alignment: 800,
-                x: 18.2,
-                y: 16.4,
+                x: 10003,
+                y: 10001.2,
                 facing: -1,
                 isMoving: false,
                 isAttacking: false,
@@ -301,8 +319,8 @@ export class LoginScreen {
                 mp: 310,
                 maxMp: 310,
                 alignment: 1500,
-                x: 13.8,
-                y: 16.2,
+                x: 9997,
+                y: 10001,
                 facing: 1,
                 isMoving: false,
                 isAttacking: false,
@@ -323,8 +341,8 @@ export class LoginScreen {
                 mp: 220,
                 maxMp: 220,
                 alignment: 4500,
-                x: 45.2,
-                y: 45.8,
+                x: 10218.2,
+                y: 10220.4,
                 facing: 1,
                 isMoving: false,
                 isAttacking: true,
@@ -434,7 +452,7 @@ export class LoginScreen {
             <div style="display:flex;gap:8px;">
               ${
                 this.userProfile?.role === 'gm'
-                  ? `<a href="${adminHref}" target="_blank" rel="noopener noreferrer" class="medieval-btn" style="text-decoration:none;color:#fde047;">🛡️ 開啟 GM 後台</a>`
+                  ? `<a href="${adminHref}" target="_blank" rel="noopener noreferrer" class="medieval-btn" style="text-decoration:none;color:#e8c468;">開啟 GM 中樞</a>`
                   : ''
               }
               <button class="medieval-btn" id="btn-logout">登出 Google 帳號</button>

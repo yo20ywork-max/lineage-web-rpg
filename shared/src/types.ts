@@ -171,19 +171,33 @@ export interface MonsterState {
   facing: number;
   isBoss: boolean;
   isDead: boolean;
+  isAttacking?: boolean;
   stunUntil: number;
   targetPlayerId: string | null;
+  tier?: number;
 }
 
 export interface NpcDef {
   id: string;
   name: string;
   title: string;
-  role: 'general_store' | 'weapon_store';
+  role: 'general_store' | 'weapon_store' | 'teleporter';
   x: number;
   y: number;
   greeting: string;
   shopItemIds: string[];
+}
+
+export interface TeleportDestination {
+  id: string;
+  name: string;
+  region: string;
+  description: string;
+  x: number;
+  y: number;
+  cost: number;
+  recommendedLevel: string;
+  isLandmark?: boolean;
 }
 
 export interface GroundItemState {

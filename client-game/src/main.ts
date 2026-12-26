@@ -4,6 +4,7 @@ import {
   getAlignmentColor,
   getAlignmentLabel,
   getItemTemplate,
+  getRegionNameAt,
   isInSafeZone,
   SKILLS,
   type AnnouncementEvent,
@@ -22,6 +23,7 @@ import { GameClient } from './net/GameClient.js';
 import { InventoryModal } from './ui/InventoryModal.js';
 import { LoginScreen } from './ui/LoginScreen.js';
 import { ShopModal } from './ui/ShopModal.js';
+import { WorldMapModal } from './ui/WorldMapModal.js';
 
 void assets.loadAll();
 const appRoot = document.getElementById('app')!;
@@ -58,7 +60,7 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
   const socket = client.connectSocket();
   const adminHref = window.location.port === '5173' ? 'http://localhost:5174/admin/' : '/admin/';
 
-  // Build Game Viewport & Classic Dark Medieval HUD DOM
+  // Classic Lineage 1 Dark-Iron & Embossed Bronze HUD (ZERO native browser form controls, ZERO emojis)
   appRoot.innerHTML = `
     <div class="game-viewport">
       <canvas id="game-canvas"></canvas>
@@ -67,29 +69,30 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
       <div id="announcement-bar" class="announcement-bar"></div>
       <div id="gm-toast" class="gm-toast"></div>
 
-      <!-- Top-Left Nameplate & Zone -->
+      <!-- Top-Left Nameplate & Region -->
       <div id="hud-top-left" class="medieval-panel hud-top-left">
-        <div style="display:flex;align-items:center;justify-content:space-between;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
           <strong id="hud-name" style="font-size:15px;">連線中...</strong>
-          <span id="hud-zone" class="zone-badge safe">安全區</span>
+          <span id="hud-zone" class="zone-badge safe">說話之島主城・安全區</span>
         </div>
         <div id="hud-sub" style="font-size:12px;color:#c8b698;margin-top:3px;">Lv.1 冒險者</div>
-        <div id="hud-align" style="font-size:11px;color:#93c5fd;margin-top:2px;">正義值 0 (中立旅人)</div>
+        <div id="hud-align" style="font-size:11px;color:#93c5fd;margin-top:2px;">正義值 0（中立旅人）</div>
         <div style="display:flex;justify-content:space-between;font-size:11px;color:#a8987c;margin-top:4px;">
-          <span id="hud-gold" style="color:#facc15;font-weight:700;">💰 0</span>
-          <span id="hud-coords">座標 (16, 16)</span>
+          <span id="hud-gold" style="color:#e0b85c;font-weight:700;">金幣 0</span>
+          <span id="hud-coords">座標 (10000, 10000)</span>
         </div>
       </div>
 
-      <!-- Top-Right Minimap & Menu Buttons -->
+      <!-- Top-Right Streaming Radar Minimap & Menu Buttons -->
       <div class="hud-top-right">
         <div class="medieval-panel minimap-wrap">
           <canvas id="minimap-canvas" width="152" height="152"></canvas>
         </div>
         <div class="quick-menu-row">
-          <button class="medieval-btn primary" id="btn-open-inv">🎒 背包 / 衝裝 (I)</button>
-          <button class="medieval-btn" id="btn-pickup-near">✨ 拾取附近 (G)</button>
-          ${userProfile.role === 'gm' ? `<a href="${adminHref}" target="_blank" rel="noopener noreferrer" class="medieval-btn" style="text-decoration:none;color:#fde047;">🛡️ GM 後台</a>` : ''}
+          <button class="medieval-btn primary" id="btn-open-inv">行囊與衝裝 (I)</button>
+          <button class="medieval-btn" id="btn-open-map">世界地圖 (M)</button>
+          <button class="medieval-btn" id="btn-pickup-near">拾取 (G)</button>
+          ${userProfile.role === 'gm' ? `<a href="${adminHref}" target="_blank" rel="noopener noreferrer" class="medieval-btn" style="text-decoration:none;color:#e8c468;">GM 中樞</a>` : ''}
           <button class="medieval-btn" id="btn-switch-char">切換角色</button>
         </div>
       </div>
@@ -98,12 +101,12 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
       <div class="medieval-panel hud-chat">
         <div id="chat-messages" class="chat-messages"></div>
         <form id="chat-form" class="chat-input-row">
-          <input id="chat-input" type="text" placeholder="按 Enter 輸入公頻聊天訊息..." maxlength="160" />
-          <button type="submit">送出</button>
+          <input id="chat-input" type="text" placeholder="按 Enter 輸入公頻訊息..." maxlength="160" />
+          <button type="submit">發言</button>
         </form>
       </div>
 
-      <!-- Bottom-Center Classic Lineage HUD -->
+      <!-- Bottom-Center Classic Embossed Lineage 1 Status & Hotbar -->
       <div class="medieval-panel hud-bottom-center">
         <div class="bars-row">
           <div class="stat-bar">
@@ -122,15 +125,23 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
         <div class="hotbar-row">
           <div id="hotbar-slots" class="hotbar-slots"></div>
           <div class="hud-controls-mini">
-            <label class="auto-pot-row">
-              <input type="checkbox" id="chk-auto-pot" />
-              <span>自動喝水</span>
-              <input type="range" id="rng-auto-pot" min="20" max="90" step="5" value="60" style="width:58px;" />
-              <span id="lbl-auto-pot" style="color:#fde68a;">60%</span>
-            </label>
+            <!-- 100% Custom Bronze Auto-Potion Switch & Threshold Slider (ZERO native blue inputs!) -->
+            <div class="bronze-autopot-row">
+              <button type="button" id="btn-auto-pot-toggle" class="bronze-switch" role="switch" aria-checked="false" title="切換自動飲用紅水">
+                <span class="bronze-switch-track"><span class="bronze-switch-thumb"></span></span>
+                <span class="bronze-switch-label">自動喝水</span>
+              </button>
+              <div id="bronze-pot-slider" class="bronze-slider" role="slider" aria-valuemin="20" aria-valuemax="90" aria-valuenow="60" tabindex="0" title="拖曳調整自動喝水血量門檻">
+                <div class="bronze-slider-track">
+                  <div id="bronze-pot-fill" class="bronze-slider-fill" style="width:57%;"></div>
+                </div>
+                <div id="bronze-pot-knob" class="bronze-slider-knob" style="left:57%;"></div>
+              </div>
+              <span id="lbl-auto-pot" class="bronze-pot-pct">60%</span>
+            </div>
             <div style="display:flex;gap:5px;">
-              <button class="medieval-btn" id="btn-toggle-pvp" style="padding:3px 8px;font-size:11px;flex:1;">🛡️ PVP：關閉</button>
-              <button class="medieval-btn" id="btn-nearest-mob" style="padding:3px 8px;font-size:11px;">⚔️ 尋怪</button>
+              <button class="medieval-btn" id="btn-toggle-pvp" style="padding:3px 8px;font-size:11px;flex:1;">PVP：關閉</button>
+              <button class="medieval-btn" id="btn-nearest-mob" style="padding:3px 8px;font-size:11px;">出城尋怪</button>
             </div>
           </div>
         </div>
@@ -139,13 +150,14 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
       <!-- Modals -->
       <div id="inventory-modal" class="modal-overlay"></div>
       <div id="shop-modal" class="modal-overlay"></div>
+      <div id="worldmap-modal" class="modal-overlay"></div>
 
       <!-- Death / Respawn Modal -->
       <div id="death-modal" class="modal-overlay">
         <div class="medieval-panel" style="padding:26px 32px;text-align:center;max-width:380px;">
-          <h2 style="margin:0 0 8px;color:#ef4444;">你已力竭倒下</h2>
-          <p style="font-size:13px;color:#d6c7ae;margin-bottom:18px;">點擊下方按鈕返回說話之島新手村安全區重新整備。</p>
-          <button id="btn-respawn" class="medieval-btn primary" style="padding:10px 26px;font-size:15px;">回村復活</button>
+          <h2 style="margin:0 0 8px;color:#d9534f;">你已力竭倒下</h2>
+          <p style="font-size:13px;color:#d6c7ae;margin-bottom:18px;">點擊下方按鈕返回說話之島主城安全區重新整備。</p>
+          <button id="btn-respawn" class="medieval-btn primary" style="padding:10px 26px;font-size:15px;">回城復活</button>
         </div>
       </div>
     </div>
@@ -168,7 +180,10 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
   const shopModal = new ShopModal(document.getElementById('shop-modal')!, {
     onBuy: (npcId, itemTemplateId, quantity) => socket.emit('player:shopBuy', { npcId, itemTemplateId, quantity }),
     onSell: (npcId, inventoryItemId, quantity) => socket.emit('player:shopSell', { npcId, inventoryItemId, quantity }),
+    onTeleport: (destinationId) => socket.emit('player:teleport', { destinationId }),
   });
+
+  const worldMapModal = new WorldMapModal(document.getElementById('worldmap-modal')!);
 
   // Canvas Mouse Interactions (Priority: NPC / Monster / Player / Ground Item > Floor)
   canvas.addEventListener('mousemove', (e) => {
@@ -208,6 +223,7 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
 
   // Quick Buttons
   document.getElementById('btn-open-inv')?.addEventListener('click', () => invModal.toggle());
+  document.getElementById('btn-open-map')?.addEventListener('click', () => worldMapModal.toggle());
   document.getElementById('btn-pickup-near')?.addEventListener('click', () => pickupNearestGroundItem());
   document.getElementById('btn-switch-char')?.addEventListener('click', () => {
     window.removeEventListener('resize', onResize);
@@ -216,21 +232,71 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     showLoginScreen();
   });
 
-  // Auto-Potion Controls
-  const chkAutoPot = document.getElementById('chk-auto-pot') as HTMLInputElement;
-  const rngAutoPot = document.getElementById('rng-auto-pot') as HTMLInputElement;
-  const lblAutoPot = document.getElementById('lbl-auto-pot')!;
-  const syncAutoPot = () => {
-    lblAutoPot.textContent = `${rngAutoPot.value}%`;
+  // Custom Engraved Bronze Auto-Potion Switch & Slider
+  const btnAutoPot = document.getElementById('btn-auto-pot-toggle') as HTMLButtonElement;
+  const sliderEl = document.getElementById('bronze-pot-slider') as HTMLElement;
+  const sliderFill = document.getElementById('bronze-pot-fill') as HTMLElement;
+  const sliderKnob = document.getElementById('bronze-pot-knob') as HTMLElement;
+  const lblAutoPot = document.getElementById('lbl-auto-pot') as HTMLElement;
+
+  let localAutoEnabled = false;
+  let localAutoThreshold = 60;
+  let draggingSlider = false;
+
+  const paintAutoPotUi = (enabled: boolean, threshold: number) => {
+    localAutoEnabled = enabled;
+    localAutoThreshold = threshold;
+    btnAutoPot.classList.toggle('active', enabled);
+    btnAutoPot.setAttribute('aria-checked', enabled ? 'true' : 'false');
+    const pct = Math.max(0, Math.min(100, ((threshold - 20) / 70) * 100));
+    sliderFill.style.width = `${pct}%`;
+    sliderKnob.style.left = `${pct}%`;
+    sliderEl.setAttribute('aria-valuenow', String(threshold));
+    lblAutoPot.textContent = `${threshold}%`;
+  };
+
+  const emitAutoPot = () => {
     socket.emit('player:setAutoPotion', {
-      enabled: chkAutoPot.checked,
-      threshold: Number(rngAutoPot.value),
+      enabled: localAutoEnabled,
+      threshold: localAutoThreshold,
     });
   };
-  chkAutoPot.addEventListener('change', syncAutoPot);
-  rngAutoPot.addEventListener('change', syncAutoPot);
-  rngAutoPot.addEventListener('input', () => {
-    lblAutoPot.textContent = `${rngAutoPot.value}%`;
+
+  btnAutoPot.addEventListener('click', () => {
+    paintAutoPotUi(!localAutoEnabled, localAutoThreshold);
+    emitAutoPot();
+  });
+
+  const updateSliderFromClientX = (clientX: number) => {
+    const rect = sliderEl.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    const stepped = Math.round((20 + ratio * 70) / 5) * 5;
+    paintAutoPotUi(localAutoEnabled, Math.max(20, Math.min(90, stepped)));
+  };
+
+  sliderEl.addEventListener('mousedown', (e) => {
+    draggingSlider = true;
+    updateSliderFromClientX(e.clientX);
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (draggingSlider) updateSliderFromClientX(e.clientX);
+  });
+  window.addEventListener('mouseup', () => {
+    if (draggingSlider) {
+      draggingSlider = false;
+      emitAutoPot();
+    }
+  });
+  sliderEl.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      paintAutoPotUi(localAutoEnabled, Math.max(20, localAutoThreshold - 5));
+      emitAutoPot();
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      paintAutoPotUi(localAutoEnabled, Math.min(90, localAutoThreshold + 5));
+      emitAutoPot();
+    }
   });
 
   // PVP toggle
@@ -239,21 +305,23 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     socket.emit('player:togglePvp', { enabled: !selfState.pvpEnabled });
   });
 
-  // Quick hunt button (walk to nearest slime/wilderness outside village gate)
+  // Quick hunt button (walk out Capital East Gate toward Gludin Bridge hunting grounds)
   document.getElementById('btn-nearest-mob')?.addEventListener('click', () => {
     if (!selfState) return;
-    // Walk out east gate if inside safe zone, otherwise target nearest alive monster
     if (isInSafeZone(selfState.x, selfState.y)) {
-      renderer?.setMoveMarker(27, 16);
-      socket.emit('player:move', { targetX: 27, targetY: 16 });
+      renderer?.setMoveMarker(10028, 10000);
+      socket.emit('player:move', { targetX: 10028, targetY: 10000 });
       appendChat({
         id: String(Date.now()),
         channel: 'system',
-        message: '正前往古魯丁野外東門狩獵區（史萊姆出沒處）...',
+        message: '正前往說話之島東門外古魯丁森林狩獵區...',
         timestamp: Date.now(),
       });
     } else {
-      socket.emit('player:move', { targetX: 28, targetY: 16 });
+      const tx = Math.round(selfState.x + 12);
+      const ty = Math.round(selfState.y);
+      renderer?.setMoveMarker(tx, ty);
+      socket.emit('player:move', { targetX: tx, targetY: ty });
     }
   });
 
@@ -290,7 +358,7 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
         appendChat({
           id: String(Date.now()),
           channel: 'system',
-          message: `背包中已沒有【${getItemTemplate(slot.refId)?.name ?? slot.refId}】！`,
+          message: `行囊中已沒有【${getItemTemplate(slot.refId)?.name ?? slot.refId}】。`,
           timestamp: Date.now(),
         });
         return;
@@ -304,7 +372,7 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     }
   }
 
-  // Keyboard shortcuts (F1..F8, 1..8, I, G, Escape, Enter)
+  // Keyboard shortcuts (F1..F8, 1..8, I, M, G, Escape, Enter)
   const onKeyDown = (e: KeyboardEvent) => {
     const activeTag = document.activeElement?.tagName;
     if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
@@ -320,10 +388,15 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     if (e.key === 'Escape') {
       invModal.close();
       shopModal.close();
+      worldMapModal.close();
       return;
     }
     if (e.key === 'i' || e.key === 'I') {
       invModal.toggle();
+      return;
+    }
+    if (e.key === 'm' || e.key === 'M') {
+      worldMapModal.toggle();
       return;
     }
     if (e.key === 'g' || e.key === 'G') {
@@ -331,7 +404,6 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
       return;
     }
 
-    // F1~F8 and 1~8
     const fMatch = /^F([1-8])$/.exec(e.key);
     if (fMatch) {
       e.preventDefault();
@@ -354,15 +426,14 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
 
     const inSafe = isInSafeZone(s.x, s.y);
     const zoneEl = document.getElementById('hud-zone')!;
-    zoneEl.textContent = inSafe ? '說話之島・安全區' : '古魯丁野外・戰鬥區';
+    zoneEl.textContent = getRegionNameAt(s.x, s.y);
     zoneEl.className = `zone-badge ${inSafe ? 'safe' : 'combat'}`;
 
     document.getElementById('hud-sub')!.textContent = `Lv.${s.level} ${CLASSES[s.classType].name} ｜ ATK ${s.atk} ｜ DEF ${s.def}`;
-    document.getElementById('hud-align')!.textContent = `正義值 ${s.alignment} (${getAlignmentLabel(s.alignment)})`;
-    document.getElementById('hud-gold')!.textContent = `💰 ${s.gold.toLocaleString()} 金幣`;
+    document.getElementById('hud-align')!.textContent = `正義值 ${s.alignment}（${getAlignmentLabel(s.alignment)}）`;
+    document.getElementById('hud-gold')!.textContent = `金幣 ${s.gold.toLocaleString()}`;
     document.getElementById('hud-coords')!.textContent = `座標 (${Math.round(s.x)}, ${Math.round(s.y)})`;
 
-    // HP / MP / EXP bars
     const hpPct = Math.max(0, Math.min(100, (s.hp / Math.max(1, s.maxHp)) * 100));
     const mpPct = Math.max(0, Math.min(100, (s.mp / Math.max(1, s.maxMp)) * 100));
     const expPct = Math.max(0, Math.min(100, (s.exp / Math.max(1, s.expToNext)) * 100));
@@ -374,24 +445,18 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     (document.getElementById('bar-exp-fill') as HTMLElement).style.width = `${expPct}%`;
     document.getElementById('bar-exp-text')!.textContent = `EXP ${s.exp} / ${s.expToNext} (${expPct.toFixed(1)}%)`;
 
-    // Auto-potion sync
-    chkAutoPot.checked = s.autoPotionEnabled;
-    if (document.activeElement !== rngAutoPot) {
-      rngAutoPot.value = String(s.autoPotionThreshold);
-      lblAutoPot.textContent = `${s.autoPotionThreshold}%`;
+    if (!draggingSlider) {
+      paintAutoPotUi(s.autoPotionEnabled, s.autoPotionThreshold);
     }
 
-    // PVP button
     const pvpBtn = document.getElementById('btn-toggle-pvp')!;
-    pvpBtn.textContent = s.pvpEnabled ? '⚔️ PVP：開啟' : '🛡️ PVP：關閉';
+    pvpBtn.textContent = s.pvpEnabled ? 'PVP：開啟' : 'PVP：關閉';
     pvpBtn.className = s.pvpEnabled ? 'medieval-btn danger' : 'medieval-btn';
 
-    // Death modal
     const deathModal = document.getElementById('death-modal')!;
     if (s.isDead) deathModal.classList.add('open');
     else deathModal.classList.remove('open');
 
-    // Hotbar slots
     const now = Date.now();
     const hbWrap = document.getElementById('hotbar-slots')!;
     hbWrap.innerHTML = s.hotbar
@@ -443,11 +508,11 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     const colorMap: Record<ChatMessage['channel'], string> = {
       public: '#f3e8d2',
       system: '#93c5fd',
-      loot: '#4ade80',
-      enchant: '#fde047',
-      boss: '#f87171',
+      loot: '#68d388',
+      enchant: '#f0cf72',
+      boss: '#f5887c',
       pvp: '#fb7185',
-      gm: '#38bdf8',
+      gm: '#78beff',
     };
     div.style.color = colorMap[msg.channel] ?? '#f3e8d2';
     if (msg.channel === 'public' && msg.sender) {
@@ -485,7 +550,6 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     }, 6500);
   }
 
-  // Periodic hotbar cooldown refresh (every 500ms)
   hudTickInterval = window.setInterval(() => {
     if (selfState) renderHud();
   }, 500);
@@ -525,6 +589,7 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     });
     invModal.updateData(selfState, inventory, serverConfig);
     shopModal.updateData(selfState, inventory);
+    worldMapModal.updateSelf(selfState);
     renderHud();
   });
 
@@ -545,9 +610,10 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
         const zoneEl = document.getElementById('hud-zone');
         if (zoneEl) {
           const inSafe = isInSafeZone(me.x, me.y);
-          zoneEl.textContent = inSafe ? '說話之島・安全區' : '古魯丁野外・戰鬥區';
+          zoneEl.textContent = getRegionNameAt(me.x, me.y);
           zoneEl.className = `zone-badge ${inSafe ? 'safe' : 'combat'}`;
         }
+        worldMapModal.updateSelf(selfState);
       }
     }
     renderer?.setState({
@@ -564,6 +630,7 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     renderer?.setState({ self: selfState });
     invModal.updateData(selfState, inventory, serverConfig);
     shopModal.updateData(selfState, inventory);
+    worldMapModal.updateSelf(selfState);
     renderHud();
   });
 
@@ -581,7 +648,7 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
 
   socket.on('gm:itemReceived', (payload) => {
     const ench = payload.enchantLevel > 0 ? `+${payload.enchantLevel} ` : '';
-    showGmToast(`🎁 收到 GM 即時發送道具：【${ench}${payload.itemName}】x${payload.quantity}（已存入背包）！`);
+    showGmToast(`[GM 獎勵] 收到即時派發道具：【${ench}${payload.itemName}】x${payload.quantity}（已存入行囊）`);
   });
 
   socket.on('config:updated', (cfg) => {
@@ -599,13 +666,12 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
   });
 }
 
-function escapeHtml(str: string): string {
-  return str
+function escapeHtml(input: string): string {
+  return input
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
 }
 
-// Start app
 showLoginScreen();

@@ -96,6 +96,12 @@ export function attachGameSocket(
       world.handleTogglePvp(p, Boolean(payload.enabled));
     });
 
+    socket.on('player:teleport', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.handleTeleport(p, String(payload?.destinationId ?? ''));
+    });
+
     socket.on('player:respawn', () => {
       const p = world.getPlayerBySocket(socket.id);
       if (!p) return;

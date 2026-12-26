@@ -1,123 +1,179 @@
-import { getWorldMap, isInSafeZone, SAFE_ZONE, type TileType, type WorldMapData } from '@lineage/shared';
+import {
+  createChunkCache,
+  hash2i,
+  isInSafeZone,
+  MAP_HEIGHT,
+  MAP_WIDTH,
+  SAFE_ZONE,
+  TILE_TYPE_LIST,
+  CHUNK_SIZE,
+  type TileType,
+} from '@lineage/shared';
 import { assets } from './AssetLoader.js';
-import { TILE_HEIGHT, worldToScreen } from './IsoMath.js';
+import { screenToWorld, TILE_HEIGHT, worldToScreen } from './IsoMath.js';
 
 export interface TerrainChunk {
-  x: number; // world screen-space left
-  y: number; // world screen-space top
-  w: number;
-  h: number;
+  key: string;
+  x: number; // world screen-space left (logical)
+  y: number; // world screen-space top (logical)
+  w: number; // logical width (CHUNK_W)
+  h: number; // logical height (CHUNK_H)
+  bleed: number; // 2px bleed on all 4 sides to completely eliminate 1px seams
   canvas: HTMLCanvasElement;
 }
 
-const CHUNK_W = 1024;
-const CHUNK_H = 1024;
-const WORLD_MIN_X = -2048;
-const WORLD_MAX_X = 2048;
-const WORLD_MIN_Y = 0;
-const WORLD_MAX_Y = 2048;
-
-function hash2d(x: number, y: number, seed = 0): number {
-  const n = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453123;
-  return n - Math.floor(n);
-}
+const CHUNK_W = 512;
+const CHUNK_H = 512;
+const BLEED = 2; // 2px overlap bleed on every edge -> mathematically zero 1px black lines!
+const MAX_BAKED_CHUNKS = 36; // Strict client-side LRU cap for 20,000 x 20,000 streaming world
 
 /**
- * Seamless Chunked Offscreen Terrain Baker (Zero grid lines, zero solid fills, zero cross-chunk seams).
- *
- * Every terrain layer (`grass_wild`, `dirt_road`, `stone_village`, `water_dark`) is feathered via
- * organic jittered radial-gradient alpha masks stamped in global world-screen coordinates with a
- * generous cross-chunk margin (±140px), guaranteeing mathematically invisible chunk boundaries.
+ * On-Demand Streaming LRU Terrain Baker for the 20,000 × 20,000 continent.
+ * - Zero global tile array allocation
+ * - Strict 36-chunk LRU memory cap
+ * - 2px edge overflow bleed + modulo-wrapped CanvasPattern phase to guarantee ZERO 1px seams at any zoom or DPR
  */
 export class TerrainBaker {
-  private chunks: TerrainChunk[] = [];
-  private baked = false;
+  private bakedChunks = new Map<string, TerrainChunk>();
+  private tileChunkCache = createChunkCache(36);
+  private texturesReady = false;
 
-  isBaked(): boolean {
-    return this.baked;
+  isReady(): boolean {
+    if (this.texturesReady) return true;
+    const ok = Boolean(
+      assets.getTerrain('grass_moss') &&
+        assets.getTerrain('grass_wild') &&
+        assets.getTerrain('stone_village') &&
+        assets.getTerrain('dirt_road') &&
+        assets.getTerrain('water_dark'),
+    );
+    if (ok) this.texturesReady = true;
+    return ok;
   }
 
-  getChunks(): TerrainChunk[] {
-    return this.chunks;
+  clear(): void {
+    this.bakedChunks.clear();
+    this.tileChunkCache.clear();
   }
 
-  bakeIfReady(): boolean {
-    if (this.baked) return true;
-    const mossImg = assets.getTerrain('grass_moss');
-    const wildImg = assets.getTerrain('grass_wild');
-    const stoneImg = assets.getTerrain('stone_village');
-    const dirtImg = assets.getTerrain('dirt_road');
-    const waterImg = assets.getTerrain('water_dark');
-    if (!mossImg || !wildImg || !stoneImg || !dirtImg || !waterImg) return false;
+  private getTileFast(tx: number, ty: number): TileType {
+    if (tx < 0 || ty < 0 || tx >= MAP_WIDTH || ty >= MAP_HEIGHT) return 'mountain';
+    const cx = Math.floor(tx / CHUNK_SIZE);
+    const cy = Math.floor(ty / CHUNK_SIZE);
+    const chunk = this.tileChunkCache.get(cx, cy);
+    const lx = tx - cx * CHUNK_SIZE;
+    const ly = ty - cy * CHUNK_SIZE;
+    return TILE_TYPE_LIST[chunk.tiles[ly * CHUNK_SIZE + lx]] ?? 'grass';
+  }
 
-    const map = getWorldMap();
-    this.chunks = [];
+  /**
+   * Returns all terrain chunks intersecting the visible world-screen rectangle,
+   * baking missing chunks on-demand and evicting oldest beyond 36 chunks.
+   */
+  getVisibleChunks(minSX: number, maxSX: number, minSY: number, maxSY: number): TerrainChunk[] {
+    if (!this.isReady()) return [];
 
-    for (let cy = WORLD_MIN_Y; cy < WORLD_MAX_Y; cy += CHUNK_H) {
-      for (let cx = WORLD_MIN_X; cx < WORLD_MAX_X; cx += CHUNK_W) {
-        const canvas = document.createElement('canvas');
-        canvas.width = CHUNK_W;
-        canvas.height = CHUNK_H;
-        this.bakeChunk(canvas, cx, cy, map, {
-          mossImg,
-          wildImg,
-          stoneImg,
-          dirtImg,
-          waterImg,
-        });
-        this.chunks.push({ x: cx, y: cy, w: CHUNK_W, h: CHUNK_H, canvas });
+    const startCX = Math.floor(minSX / CHUNK_W);
+    const endCX = Math.floor(maxSX / CHUNK_W);
+    const startCY = Math.floor(minSY / CHUNK_H);
+    const endCY = Math.floor(maxSY / CHUNK_H);
+
+    const visible: TerrainChunk[] = [];
+    for (let cy = startCY; cy <= endCY; cy++) {
+      for (let cx = startCX; cx <= endCX; cx++) {
+        const key = `${cx},${cy}`;
+        let chunk = this.bakedChunks.get(key);
+        if (chunk) {
+          // Refresh LRU position
+          this.bakedChunks.delete(key);
+          this.bakedChunks.set(key, chunk);
+        } else {
+          chunk = this.bakeChunk(cx, cy);
+          this.bakedChunks.set(key, chunk);
+          if (this.bakedChunks.size > MAX_BAKED_CHUNKS) {
+            const oldestKey = this.bakedChunks.keys().next().value;
+            if (oldestKey !== undefined) this.bakedChunks.delete(oldestKey);
+          }
+        }
+        visible.push(chunk);
       }
     }
-
-    this.baked = true;
-    return true;
+    return visible;
   }
 
-  private bakeChunk(
-    canvas: HTMLCanvasElement,
-    chunkX: number,
-    chunkY: number,
-    map: WorldMapData,
-    imgs: {
-      mossImg: HTMLImageElement;
-      wildImg: HTMLImageElement;
-      stoneImg: HTMLImageElement;
-      dirtImg: HTMLImageElement;
-      waterImg: HTMLImageElement;
-    },
+  private fillWorldPattern(
+    ctx: CanvasRenderingContext2D,
+    img: HTMLImageElement,
+    originX: number,
+    originY: number,
+    w: number,
+    h: number,
   ): void {
+    const pat = ctx.createPattern(img, 'repeat');
+    if (!pat) return;
+    const tw = Math.max(1, img.naturalWidth || 256);
+    const th = Math.max(1, img.naturalHeight || 256);
+    // Modulo-wrap offset so pattern coordinates remain small even at world y = 320,000 (prevents GPU float32 drift!)
+    const offX = ((originX % tw) + tw) % tw;
+    const offY = ((originY % th) + th) % th;
+    ctx.save();
+    ctx.translate(-offX, -offY);
+    ctx.fillStyle = pat;
+    ctx.fillRect(offX, offY, w, h);
+    ctx.restore();
+  }
+
+  private bakeChunk(chunkIdxX: number, chunkIdxY: number): TerrainChunk {
+    const chunkX = chunkIdxX * CHUNK_W;
+    const chunkY = chunkIdxY * CHUNK_H;
+    const originX = chunkX - BLEED;
+    const originY = chunkY - BLEED;
+    const fullW = CHUNK_W + BLEED * 2;
+    const fullH = CHUNK_H + BLEED * 2;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = fullW;
+    canvas.height = fullH;
     const ctx = canvas.getContext('2d')!;
-    const margin = 148;
 
-    // 1. Base global seamless mossy grass pattern (world-aligned phase so chunks never show seams!)
-    const mossPat = ctx.createPattern(imgs.mossImg, 'repeat');
-    if (mossPat) {
-      ctx.save();
-      ctx.translate(-chunkX, -chunkY);
-      ctx.fillStyle = mossPat;
-      ctx.fillRect(chunkX, chunkY, CHUNK_W, CHUNK_H);
-      ctx.restore();
-    }
+    const mossImg = assets.getTerrain('grass_moss')!;
+    const wildImg = assets.getTerrain('grass_wild')!;
+    const stoneImg = assets.getTerrain('stone_village')!;
+    const dirtImg = assets.getTerrain('dirt_road')!;
+    const waterImg = assets.getTerrain('water_dark')!;
 
-    // Collect all tiles touching this chunk (including cross-chunk feather overlap margin)
+    // 1. Base global seamless mossy grass pattern (modulo phase-aligned)
+    this.fillWorldPattern(ctx, mossImg, originX, originY, fullW, fullH);
+
+    // Compute exact tight world tile bounding box touching this chunk + feather margin
+    const margin = 128;
+    const c1 = screenToWorld(originX - margin, originY - margin);
+    const c2 = screenToWorld(originX + fullW + margin, originY - margin);
+    const c3 = screenToWorld(originX - margin, originY + fullH + margin);
+    const c4 = screenToWorld(originX + fullW + margin, originY + fullH + margin);
+
+    const minTx = Math.max(0, Math.floor(Math.min(c1.wx, c2.wx, c3.wx, c4.wx)) - 1);
+    const maxTx = Math.min(MAP_WIDTH - 1, Math.ceil(Math.max(c1.wx, c2.wx, c3.wx, c4.wx)) + 1);
+    const minTy = Math.max(0, Math.floor(Math.min(c1.wy, c2.wy, c3.wy, c4.wy)) - 1);
+    const maxTy = Math.min(MAP_HEIGHT - 1, Math.ceil(Math.max(c1.wy, c2.wy, c3.wy, c4.wy)) + 1);
+
     const relevant: Array<{ tx: number; ty: number; tile: TileType; sx: number; sy: number }> = [];
-    for (let ty = 0; ty < map.height; ty++) {
-      for (let tx = 0; tx < map.width; tx++) {
+    for (let ty = minTy; ty <= maxTy; ty++) {
+      for (let tx = minTx; tx <= maxTx; tx++) {
         const pos = worldToScreen(tx, ty);
         const sx = pos.sx;
         const sy = pos.sy + TILE_HEIGHT / 2;
         if (
-          sx >= chunkX - margin &&
-          sx <= chunkX + CHUNK_W + margin &&
-          sy >= chunkY - margin &&
-          sy <= chunkY + CHUNK_H + margin
+          sx >= originX - margin &&
+          sx <= originX + fullW + margin &&
+          sy >= originY - margin &&
+          sy <= originY + fullH + margin
         ) {
-          relevant.push({ tx, ty, tile: map.tiles[ty][tx], sx, sy });
+          relevant.push({ tx, ty, tile: this.getTileFast(tx, ty), sx, sy });
         }
       }
     }
 
-    // Helper: create soft feathered masked texture layer in global phase
     const paintFeatheredLayer = (
       texImg: HTMLImageElement,
       predicate: (t: TileType, tx: number, ty: number) => boolean,
@@ -126,20 +182,21 @@ export class TerrainBaker {
       coreStop: number,
       alphaBoost = 1.0,
       jitterAmt = 10,
+      tintOverlay?: string,
     ) => {
       const layer = document.createElement('canvas');
-      layer.width = CHUNK_W;
-      layer.height = CHUNK_H;
+      layer.width = fullW;
+      layer.height = fullH;
       const lctx = layer.getContext('2d')!;
 
       let drawnAny = false;
       for (const cell of relevant) {
         if (!predicate(cell.tile, cell.tx, cell.ty)) continue;
         drawnAny = true;
-        const jx = (hash2d(cell.tx, cell.ty, 1) - 0.5) * jitterAmt;
-        const jy = (hash2d(cell.tx, cell.ty, 2) - 0.5) * jitterAmt * 0.5;
-        const lx = cell.sx - chunkX + jx;
-        const ly = cell.sy - chunkY + jy;
+        const jx = (hash2i(cell.tx, cell.ty, 11) - 0.5) * jitterAmt;
+        const jy = (hash2i(cell.tx, cell.ty, 17) - 0.5) * jitterAmt * 0.5;
+        const lx = cell.sx - originX + jx;
+        const ly = cell.sy - originY + jy;
 
         lctx.save();
         lctx.translate(lx, ly);
@@ -157,138 +214,176 @@ export class TerrainBaker {
 
       if (!drawnAny) return;
 
-      // Fill masked area with world-phase-aligned seamless PNG pattern
-      const pat = lctx.createPattern(texImg, 'repeat');
-      if (pat) {
-        lctx.globalCompositeOperation = 'source-in';
-        lctx.translate(-chunkX, -chunkY);
-        lctx.fillStyle = pat;
-        lctx.fillRect(chunkX, chunkY, CHUNK_W, CHUNK_H);
+      lctx.globalCompositeOperation = 'source-in';
+      this.fillWorldPattern(lctx, texImg, originX, originY, fullW, fullH);
+
+      if (tintOverlay) {
+        lctx.globalCompositeOperation = 'source-atop';
+        lctx.fillStyle = tintOverlay;
+        lctx.fillRect(0, 0, fullW, fullH);
       }
 
       ctx.drawImage(layer, 0, 0);
     };
 
-    // 2. Dark wilderness forest floor patches (soft organic blending into mossy grass)
+    // 2. Dark forest floor & graveyard somber turf
     paintFeatheredLayer(
-      imgs.wildImg,
+      wildImg,
       (tile) => tile === 'grass_dark' || tile === 'tree',
       58,
       32,
-      0.24,
-      0.95,
-      16,
+      0.26,
+      0.96,
+      14,
     );
 
-    // 3. Gludin dirt roads & Boss ruin plaza (soft worn dirt edge transition)
     paintFeatheredLayer(
-      imgs.dirtImg,
-      (tile) => tile === 'dirt' || tile === 'ruin',
+      wildImg,
+      (tile) => tile === 'graveyard',
       56,
       30,
       0.34,
-      0.98,
-      12,
+      0.95,
+      10,
+      'rgba(32, 38, 46, 0.44)',
     );
 
-    // 4. Talking Island medieval flagstone plaza (2.5D isometric stone slabs with worn edges!)
+    // 3. Dirt roads, Orc camp, & Abyssal Scorched earth
     paintFeatheredLayer(
-      imgs.stoneImg,
-      (tile, tx, ty) =>
-        tile === 'stone_safe' ||
-        (tile === 'wall' && isInSafeZone(tx, ty)),
+      dirtImg,
+      (tile) => tile === 'dirt' || tile === 'ruin',
+      54,
+      29,
+      0.35,
+      0.98,
+      11,
+    );
+
+    paintFeatheredLayer(
+      dirtImg,
+      (tile) => tile === 'scorched',
+      58,
+      31,
+      0.38,
+      0.98,
+      10,
+      'rgba(24, 10, 8, 0.56)',
+    );
+
+    // 4. Outer dark mountains rocky base
+    paintFeatheredLayer(
+      stoneImg,
+      (tile) => tile === 'mountain',
+      60,
+      33,
+      0.44,
+      1.0,
+      8,
+      'rgba(12, 13, 16, 0.62)',
+    );
+
+    // 5. Talking Island Capital medieval flagstones
+    paintFeatheredLayer(
+      stoneImg,
+      (tile, tx, ty) => tile === 'stone_safe' || (tile === 'wall' && isInSafeZone(tx, ty)),
       50,
       27,
-      0.46,
-      1.0,
-      5,
-    );
-
-    // 5. Dark ominous murky pond water (soft muddy shore + water)
-    paintFeatheredLayer(
-      imgs.dirtImg,
-      (tile) => tile === 'water',
-      64,
-      35,
-      0.35,
-      0.9,
-      10,
-    );
-    paintFeatheredLayer(
-      imgs.waterImg,
-      (tile) => tile === 'water',
-      48,
-      26,
       0.48,
       1.0,
-      6,
+      4,
     );
 
-    // 6. Subtle weathered ground decals (weeds, cracks, pebbles, ruin blood-runes) to kill repetition
+    // 6. Dark streams, swamp waters & deep sea
+    paintFeatheredLayer(dirtImg, (tile) => tile === 'water', 62, 34, 0.32, 0.88, 9);
+    paintFeatheredLayer(waterImg, (tile) => tile === 'water', 48, 26, 0.5, 1.0, 5);
+
+    // 7. Sturdy Stone Bridges crossing streams/rivers (drawn AFTER water so bridge spans cleanly over water!)
+    paintFeatheredLayer(
+      stoneImg,
+      (tile) => tile === 'bridge',
+      46,
+      25,
+      0.56,
+      1.0,
+      2,
+      'rgba(186, 158, 108, 0.14)',
+    );
+
+    // 8. Ground Decals (weeds, cracks, pebbles) to break up repetition
     const decalWeeds = assets.getDecal('weeds');
     const decalCracks = assets.getDecal('cracks');
     const decalPebbles = assets.getDecal('pebbles');
     const decalRune = assets.getDecal('blood_rune');
 
     for (const cell of relevant) {
-      const r = hash2d(cell.tx, cell.ty, 9);
-      const lx = cell.sx - chunkX + (hash2d(cell.tx, cell.ty, 3) - 0.5) * 18;
-      const ly = cell.sy - chunkY + (hash2d(cell.tx, cell.ty, 4) - 0.5) * 10;
+      const r = hash2i(cell.tx, cell.ty, 91);
+      const lx = cell.sx - originX + (hash2i(cell.tx, cell.ty, 31) - 0.5) * 18;
+      const ly = cell.sy - originY + (hash2i(cell.tx, cell.ty, 47) - 0.5) * 10;
 
-      if ((cell.tile === 'grass' || cell.tile === 'grass_dark') && r > 0.72 && decalWeeds) {
-        const w = decalWeeds.spec.renderWidth * (0.75 + hash2d(cell.tx, cell.ty, 5) * 0.5);
+      if ((cell.tile === 'grass' || cell.tile === 'grass_dark') && r > 0.74 && decalWeeds) {
+        const w = decalWeeds.spec.renderWidth * (0.75 + hash2i(cell.tx, cell.ty, 53) * 0.5);
         ctx.save();
-        ctx.globalAlpha = 0.78;
+        ctx.globalAlpha = 0.74;
         ctx.drawImage(decalWeeds.img, lx - w / 2, ly - w / 2, w, w);
         ctx.restore();
-      } else if (cell.tile === 'stone_safe' && r > 0.78 && decalCracks) {
-        const w = decalCracks.spec.renderWidth * (0.8 + hash2d(cell.tx, cell.ty, 6) * 0.4);
+      } else if ((cell.tile === 'stone_safe' || cell.tile === 'bridge') && r > 0.8 && decalCracks) {
+        const w = decalCracks.spec.renderWidth * (0.8 + hash2i(cell.tx, cell.ty, 61) * 0.4);
         ctx.save();
-        ctx.globalAlpha = 0.65;
+        ctx.globalAlpha = 0.62;
         ctx.drawImage(decalCracks.img, lx - w / 2, ly - w / 2, w, w);
         ctx.restore();
-      } else if (cell.tile === 'dirt' && r > 0.76 && decalPebbles) {
-        const w = decalPebbles.spec.renderWidth * (0.75 + hash2d(cell.tx, cell.ty, 7) * 0.5);
+      } else if ((cell.tile === 'dirt' || cell.tile === 'scorched') && r > 0.77 && decalPebbles) {
+        const w = decalPebbles.spec.renderWidth * (0.75 + hash2i(cell.tx, cell.ty, 71) * 0.5);
         ctx.save();
-        ctx.globalAlpha = 0.82;
+        ctx.globalAlpha = 0.8;
         ctx.drawImage(decalPebbles.img, lx - w / 2, ly - w / 2, w, w);
         ctx.restore();
       }
     }
 
-    // Ancient crimson magic sigil baked into center of Gludin Boss Ruin Plaza (47, 47)
+    // Ancient crimson magic sigil baked into Death Knight Abyssal Altar (10220, 10220)
     if (decalRune) {
-      const bossCenter = worldToScreen(47, 47);
-      const bx = bossCenter.sx - chunkX;
-      const by = bossCenter.sy + TILE_HEIGHT / 2 - chunkY;
-      if (bx > -160 && bx < CHUNK_W + 160 && by > -160 && by < CHUNK_H + 160) {
+      const bossCenter = worldToScreen(10220, 10220);
+      const bx = bossCenter.sx - originX;
+      const by = bossCenter.sy + TILE_HEIGHT / 2 - originY;
+      if (bx > -180 && bx < fullW + 180 && by > -180 && by < fullH + 180) {
         ctx.save();
-        ctx.globalAlpha = 0.72;
-        ctx.drawImage(decalRune.img, bx - 95, by - 55, 190, 110);
+        ctx.globalAlpha = 0.78;
+        ctx.drawImage(decalRune.img, bx - 120, by - 70, 240, 140);
         ctx.restore();
       }
     }
 
-    // Very subtle worn stone border wear at Safe Zone gate thresholds (NO bright grid lines!)
+    // Subtle warm stonework wear at Capital City 4 gate thresholds
     const gateCoords = [
-      { x: SAFE_ZONE.maxX, y: 16 },
-      { x: SAFE_ZONE.minX, y: 16 },
-      { x: 16, y: SAFE_ZONE.maxY },
-      { x: 16, y: SAFE_ZONE.minY },
+      { x: SAFE_ZONE.maxX, y: 10000 },
+      { x: SAFE_ZONE.minX, y: 10000 },
+      { x: 10000, y: SAFE_ZONE.maxY },
+      { x: 10000, y: SAFE_ZONE.minY },
     ];
     for (const g of gateCoords) {
       const gp = worldToScreen(g.x, g.y);
-      const gx = gp.sx - chunkX;
-      const gy = gp.sy + TILE_HEIGHT / 2 - chunkY;
-      if (gx > -100 && gx < CHUNK_W + 100 && gy > -100 && gy < CHUNK_H + 100) {
-        const grad = ctx.createRadialGradient(gx, gy, 4, gx, gy, 58);
-        grad.addColorStop(0, 'rgba(204, 162, 82, 0.14)');
+      const gx = gp.sx - originX;
+      const gy = gp.sy + TILE_HEIGHT / 2 - originY;
+      if (gx > -100 && gx < fullW + 100 && gy > -100 && gy < fullH + 100) {
+        const grad = ctx.createRadialGradient(gx, gy, 4, gx, gy, 62);
+        grad.addColorStop(0, 'rgba(204, 162, 82, 0.16)');
         grad.addColorStop(1, 'rgba(204, 162, 82, 0)');
         ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.ellipse(gx, gy, 58, 30, 0, 0, Math.PI * 2);
+        ctx.ellipse(gx, gy, 62, 32, 0, 0, Math.PI * 2);
         ctx.fill();
       }
     }
+
+    return {
+      key: `${chunkIdxX},${chunkIdxY}`,
+      x: chunkX,
+      y: chunkY,
+      w: CHUNK_W,
+      h: CHUNK_H,
+      bleed: BLEED,
+      canvas,
+    };
   }
 }

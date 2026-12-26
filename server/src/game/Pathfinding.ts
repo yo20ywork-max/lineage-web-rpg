@@ -1,4 +1,4 @@
-import { getWorldMap, isWalkable } from '@lineage/shared';
+import { isWalkable, MAP_HEIGHT, MAP_WIDTH, WORLD_BORDER_MARGIN } from '@lineage/shared';
 
 export interface GridPoint {
   x: number;
@@ -24,7 +24,9 @@ const DIRS = [
   { dx: -1, dy: -1, cost: 1.414 },
 ];
 
-export function findNearestWalkable(x: number, y: number, maxRadius = 6): GridPoint | null {
+const MAX_LOCAL_RANGE = 48;
+
+export function findNearestWalkable(x: number, y: number, maxRadius = 8): GridPoint | null {
   const sx = Math.round(x);
   const sy = Math.round(y);
   if (isWalkable(sx, sy)) return { x: sx, y: sy };
@@ -42,28 +44,43 @@ export function findNearestWalkable(x: number, y: number, maxRadius = 6): GridPo
   return null;
 }
 
+/**
+ * Local bounded A* pathfinder for the 20,000 x 20,000 streaming world.
+ * Caps single-query distance to 48 tiles and limits node expansions so 20 TPS never blocks.
+ */
 export function findPath(
   startX: number,
   startY: number,
   goalX: number,
   goalY: number,
-  maxSteps = 450,
+  maxSteps = 420,
 ): GridPoint[] {
-  const map = getWorldMap();
-  const sx = Math.max(1, Math.min(map.width - 2, Math.round(startX)));
-  const sy = Math.max(1, Math.min(map.height - 2, Math.round(startY)));
+  const minB = WORLD_BORDER_MARGIN;
+  const maxBX = MAP_WIDTH - WORLD_BORDER_MARGIN - 1;
+  const maxBY = MAP_HEIGHT - WORLD_BORDER_MARGIN - 1;
 
-  const resolvedGoal = findNearestWalkable(
-    Math.max(1, Math.min(map.width - 2, Math.round(goalX))),
-    Math.max(1, Math.min(map.height - 2, Math.round(goalY))),
-  );
+  const sx = Math.max(minB, Math.min(maxBX, Math.round(startX)));
+  const sy = Math.max(minB, Math.min(maxBY, Math.round(startY)));
+
+  // Clamp long clicks to local 48-tile horizon for instant non-blocking response
+  let clampedGx = Math.max(minB, Math.min(maxBX, Math.round(goalX)));
+  let clampedGy = Math.max(minB, Math.min(maxBY, Math.round(goalY)));
+  const rawDist = Math.hypot(clampedGx - sx, clampedGy - sy);
+  if (rawDist > MAX_LOCAL_RANGE) {
+    const ratio = MAX_LOCAL_RANGE / rawDist;
+    clampedGx = Math.round(sx + (clampedGx - sx) * ratio);
+    clampedGy = Math.round(sy + (clampedGy - sy) * ratio);
+  }
+
+  const resolvedGoal = findNearestWalkable(clampedGx, clampedGy, 6);
   if (!resolvedGoal) return [];
 
   const gx = resolvedGoal.x;
   const gy = resolvedGoal.y;
   if (sx === gx && sy === gy) return [];
 
-  const key = (x: number, y: number) => y * map.width + x;
+  // Use string/offset key relative to start to stay safely within 32-bit int range even at (19999, 19999)
+  const key = (x: number, y: number) => (y - sy + 128) * 256 + (x - sx + 128);
   const open: Node[] = [];
   const openMap = new Map<number, Node>();
   const closed = new Set<number>();
@@ -84,7 +101,6 @@ export function findPath(
 
   while (open.length > 0 && iterations < maxSteps) {
     iterations++;
-    // Pick lowest f
     let bestIdx = 0;
     for (let i = 1; i < open.length; i++) {
       if (open[i].f < open[bestIdx].f) bestIdx = i;
@@ -107,8 +123,8 @@ export function findPath(
     for (const d of DIRS) {
       const nx = current.x + d.dx;
       const ny = current.y + d.dy;
+      if (Math.abs(nx - sx) > MAX_LOCAL_RANGE + 8 || Math.abs(ny - sy) > MAX_LOCAL_RANGE + 8) continue;
       if (!isWalkable(nx, ny)) continue;
-      // Prevent corner cutting on diagonals
       if (d.dx !== 0 && d.dy !== 0) {
         if (!isWalkable(current.x + d.dx, current.y) || !isWalkable(current.x, current.y + d.dy)) {
           continue;

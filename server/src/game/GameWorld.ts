@@ -5,17 +5,24 @@ import {
   ALIGNMENT_MIN,
   CLASSES,
   expForNextLevel,
+  FIXED_LANDMARK_SPAWNS,
   getDefaultHotbar,
   getItemTemplate,
-  getWorldMap,
+  getRegionNameAt,
+  getWildernessScaling,
   isInSafeZone,
   isWalkable,
+  MAP_HEIGHT,
+  MAP_WIDTH,
   MONSTERS,
+  pickMonsterKindForLocation,
   POTION_COOLDOWN_MS,
   SAFE_ENCHANT_ARMOR,
   SAFE_ENCHANT_WEAPON,
   SAFE_ZONE,
   SKILLS,
+  TELEPORT_DESTINATIONS,
+  WORLD_BORDER_MARGIN,
   WORLD_NPCS,
   WORLD_TICK_MS,
   WORLD_TICK_RATE,
@@ -56,6 +63,10 @@ import { ConfigManager } from './ConfigManager.js';
 import { findNearestWalkable, findPath, type GridPoint } from './Pathfinding.js';
 
 export type GameSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
+
+const AOI_RADIUS = 32;
+const DYNAMIC_SPAWN_RADIUS = 45;
+const DYNAMIC_DESPAWN_MS = 30000;
 
 interface RuntimePlayer {
   socket: GameSocket;
@@ -119,9 +130,15 @@ interface RuntimeMonster {
   isDynamicSpawn: boolean;
   targetPlayerId: string | null;
   lastAttackTime: number;
+  lastAttackAnimUntil: number;
   nextWanderTime: number;
   wanderTarget: GridPoint | null;
   stunUntil: number;
+  tier: number;
+  expMult: number;
+  goldMult: number;
+  dropMult: number;
+  lastPlayerNearAt: number;
 }
 
 export class GameWorld {
@@ -155,14 +172,16 @@ export class GameWorld {
     await this.configManager.init();
     const existingLogs = await getRecentEventLogsDoc(1);
     if (existingLogs.length === 0) {
-      await insertEventLogDoc('system', '亞丁世界雲端伺服器初始化完成，冒險正式展開。');
+      await insertEventLogDoc('system', '亞丁大陸兩萬里無縫串流伺服器初始化完成，冒險正式展開。');
     }
   }
 
   private initMonsters(): void {
-    const map = getWorldMap();
-    for (const sp of map.monsterSpawns) {
+    // Only pre-spawn fixed landmark Bosses; normal wilderness monsters spawn dynamically around active players
+    const now = Date.now();
+    for (const sp of FIXED_LANDMARK_SPAWNS) {
       const tpl = MONSTERS[sp.kind];
+      const walkable = findNearestWalkable(sp.x, sp.y, 6) ?? { x: sp.x, y: sp.y };
       this.monsters.set(sp.id, {
         id: sp.id,
         kind: sp.kind,
@@ -172,10 +191,10 @@ export class GameWorld {
         maxHp: tpl.maxHp,
         atk: tpl.atk,
         def: tpl.def,
-        x: sp.x,
-        y: sp.y,
-        homeX: sp.x,
-        homeY: sp.y,
+        x: walkable.x,
+        y: walkable.y,
+        homeX: walkable.x,
+        homeY: walkable.y,
         facing: 1,
         isBoss: tpl.isBoss,
         isDead: false,
@@ -183,9 +202,15 @@ export class GameWorld {
         isDynamicSpawn: false,
         targetPlayerId: null,
         lastAttackTime: 0,
-        nextWanderTime: Date.now() + 2000 + Math.random() * 4000,
+        lastAttackAnimUntil: 0,
+        nextWanderTime: now + 2000 + Math.random() * 4000,
         wanderTarget: null,
         stunUntil: 0,
+        tier: 0,
+        expMult: 1,
+        goldMult: 1,
+        dropMult: 1,
+        lastPlayerNearAt: now,
       });
     }
   }
@@ -233,6 +258,12 @@ export class GameWorld {
     const hotbar =
       Array.isArray(doc.hotbar) && doc.hotbar.length > 0 ? doc.hotbar : getDefaultHotbar(doc.classType);
 
+    // Migrate legacy 64x64 coordinates (or unwalkable spots) cleanly to new Capital Center (10000, 10000)
+    const isLegacyCoord = doc.posX < 500 || doc.posY < 500;
+    const validPos = !isLegacyCoord && isWalkable(doc.posX, doc.posY);
+    const startX = validPos ? doc.posX : SAFE_ZONE.spawnX;
+    const startY = validPos ? doc.posY : SAFE_ZONE.spawnY;
+
     const player: RuntimePlayer = {
       socket,
       id: doc.id,
@@ -253,8 +284,8 @@ export class GameWorld {
       moveSpeed: CLASSES[doc.classType].moveSpeed,
       gold: doc.gold,
       alignment: doc.alignment,
-      x: isWalkable(doc.posX, doc.posY) ? doc.posX : SAFE_ZONE.spawnX,
-      y: isWalkable(doc.posX, doc.posY) ? doc.posY : SAFE_ZONE.spawnY,
+      x: startX,
+      y: startY,
       facing: 1,
       isDead: doc.hp <= 0,
       pvpEnabled: false,
@@ -278,26 +309,29 @@ export class GameWorld {
         stunUntil: 0,
         purpleUntil: 0,
       },
-      dirty: false,
+      dirty: !validPos,
     };
 
     this.recalcDerivedStats(player);
     this.players.set(player.id, player);
     this.socketToCharId.set(socket.id, player.id);
 
+    // Ensure nearby wilderness has live monsters immediately on entry
+    this.maintainDynamicSpawns(Date.now());
+
     socket.emit('world:init', {
       self: this.toPrivateState(player),
       inventory: player.inventory,
-      players: this.getPublicPlayers(),
-      monsters: this.getPublicMonsters(),
+      players: this.getAoiPlayers(player),
+      monsters: this.getAoiMonsters(player),
       npcs: WORLD_NPCS,
-      groundItems: Array.from(this.groundItems.values()),
+      groundItems: this.getAoiGroundItems(player),
       config: this.configManager.get(),
     });
 
     this.broadcastChat(
       'system',
-      `冒險者【${player.name}】(${CLASSES[player.classType].name} Lv.${player.level}) 降臨亞丁大陸！`,
+      `冒險者【${player.name}】(${CLASSES[player.classType].name} Lv.${player.level}) 降臨亞丁大陸。`,
     );
     void this.logEvent('login', `玩家 ${player.name} (Lv.${player.level} ${CLASSES[player.classType].name}) 進入遊戲`, {
       characterId: player.id,
@@ -810,7 +844,7 @@ export class GameWorld {
       this.sendChatTo(
         player,
         'enchant',
-        `✨ 強化成功！【+${nextLevel} ${targetTpl.name}】散發出耀眼藍金光芒！(成功率 ${chance}%)`,
+        `[強化成功] 【+${nextLevel} ${targetTpl.name}】散發出耀眼藍金光芒！(成功率 ${chance}%)`,
       );
 
       void this.logEvent(
@@ -820,7 +854,7 @@ export class GameWorld {
       );
 
       if (nextLevel >= 7) {
-        const msg = `🔥 全服狂賀！冒險者【${player.name}】奇蹟般地強化出【+${nextLevel} ${targetTpl.name}】！`;
+        const msg = `[全服賀電] 冒險者【${player.name}】成功強化出【+${nextLevel} ${targetTpl.name}】！`;
         this.broadcastChat('enchant', msg);
         this.broadcastAnnouncement(msg, 'gold');
       }
@@ -838,14 +872,14 @@ export class GameWorld {
         x: player.x,
         y: player.y,
         vfxType: 'enchant_fail',
-        text: `💥 +${oldLevel} ${targetTpl.name} 蒸發碎裂!`,
+        text: `+${oldLevel} ${targetTpl.name} 蒸發碎裂`,
         color: '#ef4444',
       });
 
       this.sendChatTo(
         player,
         'pvp',
-        `💥 強化失敗！【+${oldLevel} ${targetTpl.name}】發出強烈紅光後蒸發碎裂了！(成功率 ${chance}%)`,
+        `[強化失敗] 【+${oldLevel} ${targetTpl.name}】發出強烈紅光後蒸發碎裂。(成功率 ${chance}%)`,
       );
 
       void this.logEvent(
@@ -955,10 +989,66 @@ export class GameWorld {
       player,
       'pvp',
       player.pvpEnabled
-        ? '⚔️ 已開啟野外 PVP 模式！主動擊殺白/藍名玩家將大幅扣除正義值並變為紅人。'
-        : '🛡️ 已關閉 PVP 模式。',
+        ? '[PVP] 已開啟野外戰鬥模式，主動擊殺白／藍名玩家將大幅扣除正義值並轉為紅人。'
+        : '[PVP] 已關閉野外 PVP 模式。',
     );
     this.emitSelfStats(player);
+  }
+
+  handleTeleport(player: RuntimePlayer, destinationId: string): void {
+    if (player.isDead) return;
+    const dest = TELEPORT_DESTINATIONS.find((d) => d.id === destinationId);
+    if (!dest) {
+      this.sendChatTo(player, 'system', '無效的傳送目的地。');
+      return;
+    }
+    if (player.gold < dest.cost) {
+      this.sendChatTo(player, 'system', `金幣不足！前往【${dest.name}】需要 ${dest.cost.toLocaleString()} 金幣。`);
+      return;
+    }
+
+    const walkable = findNearestWalkable(dest.x, dest.y, 8);
+    if (!walkable) {
+      this.sendChatTo(player, 'system', '目標傳送陣暫時無法定位安全落點。');
+      return;
+    }
+
+    player.gold -= dest.cost;
+    player.x = walkable.x;
+    player.y = walkable.y;
+    player.path = [];
+    player.targetType = null;
+    player.targetId = null;
+    player.dirty = true;
+
+    const now = Date.now();
+    this.maintainDynamicSpawns(now);
+    void this.persistPlayer(player);
+    this.emitSelfStats(player);
+
+    this.emitCombatEvent({
+      attackerType: 'system',
+      targetType: 'player',
+      targetId: player.id,
+      x: player.x,
+      y: player.y,
+      vfxType: 'return_scroll',
+      text: `傳送至 ${dest.name}`,
+      color: '#e8c468',
+    });
+
+    player.socket.emit('world:tick', {
+      serverTime: now,
+      players: this.getAoiPlayers(player),
+      monsters: this.getAoiMonsters(player),
+      groundItems: this.getAoiGroundItems(player),
+    });
+
+    this.sendChatTo(
+      player,
+      'system',
+      `[空間傳送] 支付 ${dest.cost.toLocaleString()} 金幣，已傳送至【${dest.name}】(${walkable.x}, ${walkable.y})。`,
+    );
   }
 
   handleRespawn(player: RuntimePlayer): void {
@@ -973,7 +1063,7 @@ export class GameWorld {
     player.targetId = null;
     void this.persistPlayer(player);
     this.emitSelfStats(player);
-    this.sendChatTo(player, 'system', '你已在說話之島新手村復活。');
+    this.sendChatTo(player, 'system', '你已在說話之島主城噴泉廣場復活。');
   }
 
   handleChat(player: RuntimePlayer, rawMessage: string): void {
@@ -989,12 +1079,127 @@ export class GameWorld {
     });
   }
 
+  // ==================== Dynamic Chunk Spawning & Despawning ====================
+
+  private maintainDynamicSpawns(now: number): void {
+    const onlinePlayers = Array.from(this.players.values());
+    if (onlinePlayers.length === 0) {
+      // No players online: recycle all idle dynamic non-boss monsters after timeout
+      for (const [id, mob] of this.monsters.entries()) {
+        if (mob.isDynamicSpawn && !mob.isBoss && now - mob.lastPlayerNearAt > DYNAMIC_DESPAWN_MS) {
+          this.monsters.delete(id);
+        }
+      }
+      return;
+    }
+
+    // 1. Mark living proximity & despawn stale dynamic monsters > 30s away from all players
+    for (const [id, mob] of this.monsters.entries()) {
+      let nearAny = false;
+      for (const p of onlinePlayers) {
+        if (Math.hypot(p.x - mob.x, p.y - mob.y) <= DYNAMIC_SPAWN_RADIUS + 8) {
+          nearAny = true;
+          break;
+        }
+      }
+      if (nearAny) {
+        mob.lastPlayerNearAt = now;
+      } else if (mob.isDynamicSpawn && !mob.isBoss && !mob.targetPlayerId && now - mob.lastPlayerNearAt > DYNAMIC_DESPAWN_MS) {
+        this.monsters.delete(id);
+      }
+    }
+
+    // 2. Maintain healthy monster density around each online player within radius 45
+    const maxTotalDynamic = Math.min(240, onlinePlayers.length * 24 + 24);
+    for (const player of onlinePlayers) {
+      if (this.monsters.size >= maxTotalDynamic) break;
+
+      let nearbyCount = 0;
+      for (const mob of this.monsters.values()) {
+        if (mob.isDead) continue;
+        if (Math.hypot(mob.x - player.x, mob.y - player.y) <= DYNAMIC_SPAWN_RADIUS) {
+          nearbyCount++;
+        }
+      }
+
+      const targetDensity = isInSafeZone(player.x, player.y) ? 10 : 16;
+      const needed = Math.min(4, targetDensity - nearbyCount);
+      for (let i = 0; i < needed; i++) {
+        // Attempt up to 8 random walkable samples at radius 14..42 outside Safe Zone
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const ang = Math.random() * Math.PI * 2;
+          const dist = isInSafeZone(player.x, player.y)
+            ? 24 + Math.random() * 20
+            : 12 + Math.random() * 30;
+          const sx = Math.round(player.x + Math.cos(ang) * dist);
+          const sy = Math.round(player.y + Math.sin(ang) * dist);
+          if (
+            sx < WORLD_BORDER_MARGIN + 4 ||
+            sy < WORLD_BORDER_MARGIN + 4 ||
+            sx >= MAP_WIDTH - WORLD_BORDER_MARGIN - 4 ||
+            sy >= MAP_HEIGHT - WORLD_BORDER_MARGIN - 4
+          ) {
+            continue;
+          }
+          if (isInSafeZone(sx, sy) || !isWalkable(sx, sy)) continue;
+
+          const kind = pickMonsterKindForLocation(sx, sy, Math.random());
+          this.spawnScaledWildMonster(kind, sx, sy, now);
+          break;
+        }
+      }
+    }
+  }
+
+  private spawnScaledWildMonster(kind: MonsterKind, x: number, y: number, now: number): void {
+    const tpl = MONSTERS[kind];
+    const scale = getWildernessScaling(x, y);
+    const id = `dyn_${kind}_${crypto.randomUUID().slice(0, 8)}`;
+    const maxHp = Math.round(tpl.maxHp * scale.hpMult);
+    const tierPrefix = scale.tier >= 2 ? `[${scale.tier}階] ` : '';
+
+    this.monsters.set(id, {
+      id,
+      kind,
+      name: `${tierPrefix}${tpl.name}`,
+      level: tpl.level + scale.levelBonus,
+      hp: maxHp,
+      maxHp,
+      atk: Math.round(tpl.atk * scale.atkMult),
+      def: tpl.def + scale.defBonus,
+      x,
+      y,
+      homeX: x,
+      homeY: y,
+      facing: Math.random() < 0.5 ? 1 : -1,
+      isBoss: false,
+      isDead: false,
+      respawnAt: 0,
+      isDynamicSpawn: true,
+      targetPlayerId: null,
+      lastAttackTime: 0,
+      lastAttackAnimUntil: 0,
+      nextWanderTime: now + 2000 + Math.random() * 4000,
+      wanderTarget: null,
+      stunUntil: 0,
+      tier: scale.tier,
+      expMult: scale.expMult,
+      goldMult: scale.goldMult,
+      dropMult: scale.dropMult,
+      lastPlayerNearAt: now,
+    });
+  }
+
   // ==================== Core 20 TPS Loop ====================
 
   private tick(): void {
     const now = Date.now();
     const dt = WORLD_TICK_MS / 1000;
     this.tickCounter++;
+
+    if (this.tickCounter % 20 === 0) {
+      this.maintainDynamicSpawns(now);
+    }
 
     for (const player of this.players.values()) {
       if (player.isDead) continue;
@@ -1044,7 +1249,7 @@ export class GameWorld {
             player.facing = mob.x >= player.x ? 1 : -1;
             if (now - player.lastAttackTime >= player.attackSpeedMs) {
               player.lastAttackTime = now;
-              player.lastAttackAnimUntil = now + 280;
+              player.lastAttackAnimUntil = now + 380;
               const vfx: VfxType = player.classType === 'elf' ? 'arrow' : 'slash';
               this.applyDamageToMonster(player, mob, 1.0, vfx);
             }
@@ -1070,7 +1275,7 @@ export class GameWorld {
             player.facing = targetP.x >= player.x ? 1 : -1;
             if (now - player.lastAttackTime >= player.attackSpeedMs) {
               player.lastAttackTime = now;
-              player.lastAttackAnimUntil = now + 280;
+              player.lastAttackAnimUntil = now + 380;
               const vfx: VfxType = player.classType === 'elf' ? 'arrow' : 'slash';
               this.applyDamageToPlayer(player, targetP, 1.0, vfx);
             }
@@ -1110,7 +1315,7 @@ export class GameWorld {
           mob.y = mob.homeY;
           mob.targetPlayerId = null;
           if (mob.isBoss) {
-            const msg = `💀 區域首領【${mob.name}】已在古魯丁遺跡 (${mob.x}, ${mob.y}) 重新降臨！`;
+            const msg = `[首領降臨] 區域首領【${mob.name}】已在深淵祭壇 (${mob.x}, ${mob.y}) 重新甦醒！`;
             this.broadcastChat('boss', msg);
             this.broadcastAnnouncement(msg, 'boss');
             void this.logEvent('boss', `區域 Boss ${mob.name} 已於 (${mob.x}, ${mob.y}) 重生`);
@@ -1122,7 +1327,7 @@ export class GameWorld {
       if (mob.stunUntil > now) continue;
 
       let target = mob.targetPlayerId ? this.players.get(mob.targetPlayerId) : undefined;
-      if (!target || target.isDead || isInSafeZone(target.x, target.y) || Math.hypot(target.x - mob.homeX, target.y - mob.homeY) > 15) {
+      if (!target || target.isDead || isInSafeZone(target.x, target.y) || Math.hypot(target.x - mob.homeX, target.y - mob.homeY) > 18) {
         mob.targetPlayerId = null;
         target = undefined;
       }
@@ -1150,6 +1355,7 @@ export class GameWorld {
           mob.facing = target.x >= mob.x ? 1 : -1;
           if (now - mob.lastAttackTime >= tpl.attackSpeedMs) {
             mob.lastAttackTime = now;
+            mob.lastAttackAnimUntil = now + 380;
             this.applyMonsterAttack(mob, target);
           }
         } else {
@@ -1203,13 +1409,16 @@ export class GameWorld {
       }
     }
 
+    // Strict Per-Player AOI Broadcast (radius 32 tiles) at 10 Hz
     if (this.tickCounter % 2 === 0 && this.players.size > 0) {
-      this.io.emit('world:tick', {
-        serverTime: now,
-        players: this.getPublicPlayers(),
-        monsters: this.getPublicMonsters(),
-        groundItems: Array.from(this.groundItems.values()),
-      });
+      for (const player of this.players.values()) {
+        player.socket.emit('world:tick', {
+          serverTime: now,
+          players: this.getAoiPlayers(player),
+          monsters: this.getAoiMonsters(player),
+          groundItems: this.getAoiGroundItems(player),
+        });
+      }
     }
   }
 
@@ -1244,7 +1453,7 @@ export class GameWorld {
       damage,
       isCrit,
       vfxType,
-      text: stunMs ? `-${damage} 暈眩!` : `-${damage}`,
+      text: stunMs ? `-${damage} 暈眩` : `-${damage}`,
       color: isCrit ? '#facc15' : '#f8fafc',
     });
 
@@ -1259,11 +1468,11 @@ export class GameWorld {
     mob.targetPlayerId = null;
     mob.respawnAt = mob.isDynamicSpawn ? 0 : Date.now() + tpl.respawnMs;
     if (mob.isDynamicSpawn) {
-      setTimeout(() => this.monsters.delete(mob.id), 2000);
+      setTimeout(() => this.monsters.delete(mob.id), 2500);
     }
 
     const config = this.configManager.get();
-    const expGain = Math.max(1, Math.round(tpl.expReward * config.expRate));
+    const expGain = Math.max(1, Math.round(tpl.expReward * mob.expMult * config.expRate));
     const alignGain = tpl.alignmentReward;
 
     killer.exp += expGain;
@@ -1290,7 +1499,7 @@ export class GameWorld {
         text: `LEVEL UP! Lv.${killer.level}`,
         color: '#fde047',
       });
-      this.sendChatTo(killer, 'enchant', `🎉 恭喜升級！目前等級提升至 Lv.${killer.level}，HP/MP 已完全恢復！`);
+      this.sendChatTo(killer, 'enchant', `[等級提升] 等級晉升至 Lv.${killer.level}，HP 與 MP 已完全恢復。`);
     }
 
     this.emitCombatEvent({
@@ -1300,17 +1509,19 @@ export class GameWorld {
       x: killer.x,
       y: killer.y - 0.5,
       text: `+${expGain} EXP`,
-      color: '#a78bfa',
+      color: '#c4b5fd',
     });
 
     const goldAmt = Math.round(
-      (tpl.goldMin + Math.random() * (tpl.goldMax - tpl.goldMin)) * Math.max(1, config.dropRate * 0.75),
+      (tpl.goldMin + Math.random() * (tpl.goldMax - tpl.goldMin)) *
+        mob.goldMult *
+        Math.max(1, config.dropRate * 0.75),
     );
     this.spawnGroundItem('gold', '金幣', goldAmt, 0, mob.x, mob.y);
 
     const droppedNames: string[] = [`${goldAmt} 金幣`];
     for (const drop of tpl.drops) {
-      const effectiveChance = Math.min(1, drop.chance * config.dropRate);
+      const effectiveChance = Math.min(1, drop.chance * mob.dropMult * config.dropRate);
       if (Math.random() <= effectiveChance) {
         const itemTpl = getItemTemplate(drop.itemTemplateId);
         if (!itemTpl) continue;
@@ -1329,7 +1540,7 @@ export class GameWorld {
     );
 
     if (mob.isBoss) {
-      const msg = `👑 英雄【${killer.name}】成功討伐了區域首領【${mob.name}】！戰利品：${droppedNames.join('、')}`;
+      const msg = `[首領討伐] 英雄【${killer.name}】成功擊倒區域首領【${mob.name}】！戰利品：${droppedNames.join('、')}`;
       this.broadcastChat('boss', msg);
       this.broadcastAnnouncement(msg, 'boss');
       void this.logEvent('boss', `玩家 ${killer.name} 擊殺了 Boss ${mob.name}，掉落：${droppedNames.join('、')}`, {
@@ -1370,7 +1581,7 @@ export class GameWorld {
       target.targetType = null;
       target.targetId = null;
       mob.targetPlayerId = null;
-      this.sendChatTo(target, 'pvp', `你被【${mob.name}】擊倒了！請點擊復活按鈕返回新手村。`);
+      this.sendChatTo(target, 'pvp', `你被【${mob.name}】擊倒了！請點擊復活按鈕返回說話之島主城。`);
       void this.persistPlayer(target);
     } else {
       target.dirty = true;
@@ -1407,7 +1618,7 @@ export class GameWorld {
       y: victim.y,
       damage,
       vfxType,
-      text: stunMs ? `-${damage} 暈眩!` : `-${damage}`,
+      text: stunMs ? `-${damage} 暈眩` : `-${damage}`,
       color: '#ef4444',
     });
 
@@ -1419,12 +1630,12 @@ export class GameWorld {
 
       if (victim.alignment >= 0) {
         attacker.alignment = Math.max(ALIGNMENT_MIN, Math.min(-1000, attacker.alignment - 2500));
-        const msg = `⚔️【${attacker.name}】在古魯丁野外擊殺了【${victim.name}】，正義值驟降並成為紅人！`;
+        const msg = `[PVP] 【${attacker.name}】在野外擊殺了【${victim.name}】，正義值驟降並成為紅人。`;
         this.broadcastChat('pvp', msg);
         void this.logEvent('pvp', `${attacker.name} 擊殺了 ${victim.name}，正義值變為 ${attacker.alignment}`);
       } else {
         attacker.alignment = Math.min(ALIGNMENT_MAX, attacker.alignment + 500);
-        const msg = `🛡️【${attacker.name}】懲戒了邪惡紅人【${victim.name}】！`;
+        const msg = `[正義制裁] 【${attacker.name}】懲戒了邪惡紅人【${victim.name}】。`;
         this.broadcastChat('pvp', msg);
         void this.logEvent('pvp', `${attacker.name} 擊殺了紅人 ${victim.name}`);
       }
@@ -1643,7 +1854,7 @@ export class GameWorld {
         enchantLevel: ench,
       });
       const enchStr = ench > 0 ? `+${ench} ` : '';
-      this.sendChatTo(live, 'gm', `🎁 收到 GM 派發的獎勵道具：【${enchStr}${tpl.name}】x${qty}（已直接放入背包）！`);
+      this.sendChatTo(live, 'gm', `[GM 獎勵] 收到 GM 派發道具：【${enchStr}${tpl.name}】x${qty}（已直接放入背包）。`);
     } else {
       const updatedInv = addItemToInventoryArray(charId, doc.inventory, itemTemplateId, qty, ench);
       await saveCharacterDoc({ id: doc.id, inventory: updatedInv });
@@ -1658,6 +1869,64 @@ export class GameWorld {
     });
     void this.pushAdminMetrics();
     return { ok: true };
+  }
+
+  async adminTeleportPlayer(
+    charId: string,
+    x: number,
+    y: number,
+  ): Promise<{ ok: boolean; error?: string; x?: number; y?: number }> {
+    const doc = await findCharacterById(charId);
+    if (!doc) return { ok: false, error: '找不到指定角色。' };
+
+    const clampedX = Math.max(WORLD_BORDER_MARGIN + 2, Math.min(MAP_WIDTH - WORLD_BORDER_MARGIN - 2, Math.round(x)));
+    const clampedY = Math.max(WORLD_BORDER_MARGIN + 2, Math.min(MAP_HEIGHT - WORLD_BORDER_MARGIN - 2, Math.round(y)));
+    const walkable = findNearestWalkable(clampedX, clampedY, 10);
+    if (!walkable) {
+      return { ok: false, error: '目標座標附近無可通行地形，請更換座標。' };
+    }
+
+    const regionName = getRegionNameAt(walkable.x, walkable.y);
+    const live = this.players.get(charId);
+    if (live) {
+      live.x = walkable.x;
+      live.y = walkable.y;
+      live.path = [];
+      live.targetType = null;
+      live.targetId = null;
+      live.dirty = true;
+      const now = Date.now();
+      this.maintainDynamicSpawns(now);
+      await this.persistPlayer(live);
+      this.emitSelfStats(live);
+      this.emitCombatEvent({
+        attackerType: 'system',
+        targetType: 'player',
+        targetId: live.id,
+        x: live.x,
+        y: live.y,
+        vfxType: 'return_scroll',
+        text: `GM 傳送至 ${regionName}`,
+        color: '#e8c468',
+      });
+      live.socket.emit('world:tick', {
+        serverTime: now,
+        players: this.getAoiPlayers(live),
+        monsters: this.getAoiMonsters(live),
+        groundItems: this.getAoiGroundItems(live),
+      });
+      this.sendChatTo(live, 'gm', `[GM 空間傳送] 您已被傳送至【${regionName}】(${walkable.x}, ${walkable.y})。`);
+    } else {
+      await saveCharacterDoc({ id: doc.id, posX: walkable.x, posY: walkable.y });
+    }
+
+    await this.logEvent('gm', `GM 將玩家【${doc.name}】傳送至 ${regionName} (${walkable.x}, ${walkable.y})`, {
+      characterId: charId,
+      x: walkable.x,
+      y: walkable.y,
+    });
+    void this.pushAdminMetrics();
+    return { ok: true, x: walkable.x, y: walkable.y };
   }
 
   async adminKickPlayer(charId: string, reason = '已被 GM 強制請離伺服器。'): Promise<{ ok: boolean; error?: string }> {
@@ -1694,7 +1963,7 @@ export class GameWorld {
     this.io.emit('config:updated', updated);
     this.broadcastChat(
       'gm',
-      `⚙️ 全服數值已熱更新：經驗倍率 ${updated.expRate}x、掉寶倍率 ${updated.dropRate}x、過安定衝裝率 ${updated.enchantBaseSuccessRate}%！`,
+      `[世界法則調校] 全服數值已熱更新：經驗倍率 ${updated.expRate}x、掉寶倍率 ${updated.dropRate}x、過安定衝裝率 ${updated.enchantBaseSuccessRate}%。`,
     );
     await this.logEvent(
       'gm',
@@ -1707,9 +1976,9 @@ export class GameWorld {
   async adminSendAnnouncement(message: string): Promise<void> {
     const clean = message.trim().slice(0, 200);
     if (!clean) return;
-    this.broadcastAnnouncement(`📢 [GM 全服公告] ${clean}`, 'gm');
-    this.broadcastChat('gm', `📢 [GM 全服公告] ${clean}`);
-    await this.logEvent('gm', `GM 發送全服公告：${clean}`);
+    this.broadcastAnnouncement(`[王國詔書] ${clean}`, 'gm');
+    this.broadcastChat('gm', `[王國詔書] ${clean}`);
+    await this.logEvent('gm', `GM 發送全服詔書：${clean}`);
   }
 
   async adminSpawnDeathKnight(
@@ -1717,24 +1986,29 @@ export class GameWorld {
     y: number,
   ): Promise<{ ok: boolean; error?: string; x?: number; y?: number; id?: string }> {
     if (isInSafeZone(x, y)) {
-      return { ok: false, error: '無法在新手村安全區內召喚 Boss，請指定古魯丁野外座標（例如 X: 30, Y: 17）。' };
+      return { ok: false, error: '無法在說話之島主城安全區內召喚首領，請指定野外座標（例如 10036, 10000 或 10220, 10220）。' };
     }
-    const walkable = findNearestWalkable(x, y, 5);
+    const clampedX = Math.max(WORLD_BORDER_MARGIN + 2, Math.min(MAP_WIDTH - WORLD_BORDER_MARGIN - 2, Math.round(x)));
+    const clampedY = Math.max(WORLD_BORDER_MARGIN + 2, Math.min(MAP_HEIGHT - WORLD_BORDER_MARGIN - 2, Math.round(y)));
+    const walkable = findNearestWalkable(clampedX, clampedY, 8);
     if (!walkable || isInSafeZone(walkable.x, walkable.y)) {
       return { ok: false, error: '該座標附近無可通行的野外地形，請換一組座標。' };
     }
 
+    const now = Date.now();
     const tpl = MONSTERS.death_knight;
-    const id = `boss_dk_gm_${Date.now().toString(36)}`;
+    const scale = getWildernessScaling(walkable.x, walkable.y);
+    const maxHp = Math.round(tpl.maxHp * scale.hpMult);
+    const id = `boss_dk_gm_${now.toString(36)}`;
     this.monsters.set(id, {
       id,
       kind: 'death_knight',
-      name: tpl.name,
-      level: tpl.level,
-      hp: tpl.maxHp,
-      maxHp: tpl.maxHp,
-      atk: tpl.atk,
-      def: tpl.def,
+      name: scale.tier >= 2 ? `[${scale.tier}階] ${tpl.name}` : tpl.name,
+      level: tpl.level + scale.levelBonus,
+      hp: maxHp,
+      maxHp,
+      atk: Math.round(tpl.atk * scale.atkMult),
+      def: tpl.def + scale.defBonus,
       x: walkable.x,
       y: walkable.y,
       homeX: walkable.x,
@@ -1746,15 +2020,22 @@ export class GameWorld {
       isDynamicSpawn: true,
       targetPlayerId: null,
       lastAttackTime: 0,
-      nextWanderTime: Date.now() + 2500,
+      lastAttackAnimUntil: 0,
+      nextWanderTime: now + 2500,
       wanderTarget: null,
       stunUntil: 0,
+      tier: scale.tier,
+      expMult: scale.expMult,
+      goldMult: scale.goldMult,
+      dropMult: scale.dropMult,
+      lastPlayerNearAt: now,
     });
 
-    const msg = `🔥 警訊！GM 已於古魯丁野外 (${walkable.x}, ${walkable.y}) 召喚了【死亡騎士 Boss】！全服勇士請前往討伐！`;
+    const regionName = getRegionNameAt(walkable.x, walkable.y);
+    const msg = `[首領警訊] 王國中樞於【${regionName}】(${walkable.x}, ${walkable.y}) 召喚了【死亡騎士 Boss】！全服勇士請速往討伐！`;
     this.broadcastAnnouncement(msg, 'boss');
     this.broadcastChat('boss', msg);
-    await this.logEvent('boss', `GM 於 (${walkable.x}, ${walkable.y}) 召喚了死亡騎士 Boss`, {
+    await this.logEvent('boss', `GM 於 ${regionName} (${walkable.x}, ${walkable.y}) 召喚了死亡騎士 Boss`, {
       id,
       x: walkable.x,
       y: walkable.y,
@@ -1763,10 +2044,19 @@ export class GameWorld {
     return { ok: true, x: walkable.x, y: walkable.y, id };
   }
 
-  // ==================== Helpers ====================
+  // ==================== Helpers & AOI Filters ====================
 
   private emitCombatEvent(evt: Omit<CombatEvent, 'id'>): void {
-    this.io.emit('combat:event', { id: crypto.randomUUID(), ...evt });
+    const payload: CombatEvent = { id: crypto.randomUUID(), ...evt };
+    for (const p of this.players.values()) {
+      if (
+        p.id === evt.targetId ||
+        p.id === evt.attackerId ||
+        (Math.abs(p.x - evt.x) <= AOI_RADIUS + 4 && Math.abs(p.y - evt.y) <= AOI_RADIUS + 4)
+      ) {
+        p.socket.emit('combat:event', payload);
+      }
+    }
   }
 
   private broadcastChat(channel: ChatChannel, message: string): void {
@@ -1846,12 +2136,8 @@ export class GameWorld {
     };
   }
 
-  private getPublicPlayers(): PlayerPublicState[] {
-    return Array.from(this.players.values()).map((p) => this.toPublicState(p));
-  }
-
-  private getPublicMonsters(): MonsterState[] {
-    return Array.from(this.monsters.values()).map((m) => ({
+  private toMonsterState(m: RuntimeMonster, now: number): MonsterState {
+    return {
       id: m.id,
       kind: m.kind,
       name: m.name,
@@ -1863,8 +2149,44 @@ export class GameWorld {
       facing: m.facing,
       isBoss: m.isBoss,
       isDead: m.isDead,
+      isAttacking: m.lastAttackAnimUntil > now,
       stunUntil: m.stunUntil,
       targetPlayerId: m.targetPlayerId,
-    }));
+      tier: m.tier,
+    };
+  }
+
+  private getAoiPlayers(viewer: RuntimePlayer): PlayerPublicState[] {
+    const out: PlayerPublicState[] = [];
+    for (const p of this.players.values()) {
+      if (
+        p.id === viewer.id ||
+        (Math.abs(p.x - viewer.x) <= AOI_RADIUS && Math.abs(p.y - viewer.y) <= AOI_RADIUS)
+      ) {
+        out.push(this.toPublicState(p));
+      }
+    }
+    return out;
+  }
+
+  private getAoiMonsters(viewer: RuntimePlayer): MonsterState[] {
+    const now = Date.now();
+    const out: MonsterState[] = [];
+    for (const m of this.monsters.values()) {
+      if (Math.abs(m.x - viewer.x) <= AOI_RADIUS + 2 && Math.abs(m.y - viewer.y) <= AOI_RADIUS + 2) {
+        out.push(this.toMonsterState(m, now));
+      }
+    }
+    return out;
+  }
+
+  private getAoiGroundItems(viewer: RuntimePlayer): GroundItemState[] {
+    const out: GroundItemState[] = [];
+    for (const gi of this.groundItems.values()) {
+      if (Math.abs(gi.x - viewer.x) <= AOI_RADIUS && Math.abs(gi.y - viewer.y) <= AOI_RADIUS) {
+        out.push(gi);
+      }
+    }
+    return out;
   }
 }

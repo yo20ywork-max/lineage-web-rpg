@@ -9,14 +9,32 @@ import {
   type PlayerPrivateState,
   type ServerConfig,
 } from '@lineage/shared';
+import { assets } from '../engine/AssetLoader.js';
 import { getSvgIcon } from '../engine/ItemIcons.js';
 
-const SLOT_LABELS: Record<EquipSlot, string> = {
+const SLOT_LABELS: Record<EquipSlot | 'cloak', string> = {
+  helmet: '頭盔',
   weapon: '武器',
   armor: '盔甲',
-  helmet: '頭盔',
   shield: '盾牌',
+  cloak: '斗篷',
 };
+
+const CLASS_CLOAK_NAME: Record<string, string> = {
+  royal: '王室緋紅斗篷（預設）',
+  knight: '騎士鋼紋披風（預設）',
+  elf: '精靈暗林斗篷（預設）',
+  wizard: '秘法星紋披風（預設）',
+};
+
+const RARITY_COLOR: Record<string, string> = {
+  common: '#e8dcc4',
+  uncommon: '#7ec896',
+  rare: '#7cb5ec',
+  epic: '#e6b84c',
+};
+
+const BACKPACK_SLOTS = 30; // Classic 5x6 high-density cast-iron slot grid
 
 export interface InventoryModalCallbacks {
   onEquip: (inventoryItemId: string) => void;
@@ -29,6 +47,7 @@ export class InventoryModal {
   private callbacks: InventoryModalCallbacks;
   private isOpen = false;
   private activeScrollId: string | null = null;
+  private lastEnchantFlash: { itemId: string; ok: boolean; at: number } | null = null;
 
   private self: PlayerPrivateState | null = null;
   private inventory: InventoryItem[] = [];
@@ -46,6 +65,10 @@ export class InventoryModal {
   }
 
   updateData(self: PlayerPrivateState, inventory: InventoryItem[], config: ServerConfig): void {
+    // Detect enchant feedback flash when item enchantLevel increased
+    if (this.lastEnchantFlash && Date.now() - this.lastEnchantFlash.at > 900) {
+      this.lastEnchantFlash = null;
+    }
     this.self = self;
     this.inventory = inventory;
     this.config = config;
@@ -101,8 +124,77 @@ export class InventoryModal {
     return false;
   }
 
+  private renderPaperdollSlot(slot: EquipSlot, item: InventoryItem | undefined): string {
+    const tpl = item ? getItemTemplate(item.itemTemplateId) : undefined;
+    const eligible = item ? this.isEligibleEnchantTarget(item) : false;
+    const isFlash = item && this.lastEnchantFlash?.itemId === item.id;
+
+    return `
+      <div
+        class="pd-slot pd-slot-${slot} ${item ? 'occupied' : 'empty'} ${item && item.enchantLevel >= 7 ? 'enchant-high' : ''} ${eligible ? 'enchant-target' : ''} ${isFlash ? 'enchant-burst' : ''}"
+        data-item-id="${item?.id ?? ''}"
+        data-slot-kind="equip"
+        data-slot-name="${slot}"
+        data-eligible="${eligible ? '1' : '0'}"
+      >
+        <span class="pd-slot-label">${SLOT_LABELS[slot]}</span>
+        ${
+          item && tpl
+            ? `
+          <div class="slot-icon-wrap">${getSvgIcon(tpl.iconKey)}</div>
+          ${item.enchantLevel > 0 ? `<span class="slot-ench">+${item.enchantLevel}</span>` : ''}
+        `
+            : `<span class="pd-empty-mark">${SLOT_LABELS[slot]}</span>`
+        }
+      </div>
+    `;
+  }
+
+  private buildTooltipHtml(item: InventoryItem, isEquipped: boolean): string {
+    const tpl = getItemTemplate(item.itemTemplateId);
+    if (!tpl) return '';
+    const color = item.enchantLevel >= 7 ? '#fde047' : RARITY_COLOR[tpl.rarity] ?? '#e8dcc4';
+    const isScroll = tpl.category === 'scroll_weapon' || tpl.category === 'scroll_armor';
+    const isEquip = Boolean(tpl.equipSlot);
+    const eligible = this.isEligibleEnchantTarget(item);
+    const safeLimit = tpl.safeEnchant ?? (tpl.category === 'weapon' ? SAFE_ENCHANT_WEAPON : SAFE_ENCHANT_ARMOR);
+    const lines: string[] = [];
+
+    if (tpl.atk) lines.push(`攻擊力：+${tpl.atk + item.enchantLevel * 3}${item.enchantLevel > 0 ? `（含強化 +${item.enchantLevel * 3}）` : ''}`);
+    if (tpl.def) lines.push(`防禦力：+${tpl.def + item.enchantLevel * 2}${item.enchantLevel > 0 ? `（含強化 +${item.enchantLevel * 2}）` : ''}`);
+    if (tpl.maxHpBonus) lines.push(`最大體力：+${tpl.maxHpBonus}`);
+    if (tpl.maxMpBonus) lines.push(`最大魔力：+${tpl.maxMpBonus}`);
+    if (tpl.healHp) lines.push(`立即恢復體力：+${tpl.healHp}`);
+    if (tpl.hasteDurationMs) lines.push(`加速效果：持續 ${Math.round(tpl.hasteDurationMs / 1000)} 秒`);
+    if (isEquip) lines.push(`安定值：+${safeLimit}（超過失敗將蒸發碎裂）`);
+
+    let hint = '';
+    if (eligible) {
+      hint = `<div class="tt-hint enchant">單擊此格：立即強化（成功率 ${this.getEnchantChance(item)}%）</div>`;
+    } else if (isScroll) {
+      hint = '<div class="tt-hint enchant">單擊或雙擊：進入強化選擇模式</div>';
+    } else if (isEquip) {
+      hint = isEquipped
+        ? '<div class="tt-hint">雙擊：卸下裝備放回背包</div>'
+        : '<div class="tt-hint">雙擊：立即穿戴此裝備</div>';
+    } else {
+      hint = '<div class="tt-hint">雙擊：立即使用道具</div>';
+    }
+
+    return `
+      <div class="tt-title" style="color:${color};">
+        ${item.enchantLevel > 0 ? `+${item.enchantLevel} ` : ''}${tpl.name}
+        ${item.quantity > 1 ? ` <span style="color:#c8b698;font-weight:400;">x${item.quantity}</span>` : ''}
+      </div>
+      <div class="tt-desc">${tpl.description}</div>
+      ${lines.length ? `<div class="tt-stats">${lines.map((l) => `<div>${l}</div>`).join('')}</div>` : ''}
+      ${hint}
+    `;
+  }
+
   private render(): void {
     if (!this.self) return;
+    const self = this.self;
     const activeScroll = this.activeScrollId ? this.inventory.find((i) => i.id === this.activeScrollId) : undefined;
     const activeScrollTpl = activeScroll ? getItemTemplate(activeScroll.itemTemplateId) : undefined;
 
@@ -114,145 +206,168 @@ export class InventoryModal {
     }
 
     const backpackItems = this.inventory.filter((i) => !i.isEquipped);
+    const totalSlots = Math.max(BACKPACK_SLOTS, Math.ceil(backpackItems.length / 5) * 5);
+
+    const gridCellsHtml: string[] = [];
+    for (let idx = 0; idx < totalSlots; idx++) {
+      const item = backpackItems[idx];
+      if (!item) {
+        gridCellsHtml.push('<div class="grid-slot empty"></div>');
+        continue;
+      }
+      const tpl = getItemTemplate(item.itemTemplateId);
+      if (!tpl) {
+        gridCellsHtml.push('<div class="grid-slot empty"></div>');
+        continue;
+      }
+      const eligible = this.isEligibleEnchantTarget(item);
+      const isSelectedScroll = this.activeScrollId === item.id;
+      const isFlash = this.lastEnchantFlash?.itemId === item.id;
+
+      gridCellsHtml.push(`
+        <div
+          class="grid-slot occupied ${item.enchantLevel >= 7 ? 'enchant-high' : ''} ${eligible ? 'enchant-target' : ''} ${isSelectedScroll ? 'scroll-active' : ''} ${isFlash ? 'enchant-burst' : ''}"
+          data-item-id="${item.id}"
+          data-slot-kind="backpack"
+          data-eligible="${eligible ? '1' : '0'}"
+        >
+          <div class="slot-icon-wrap">${getSvgIcon(tpl.iconKey)}</div>
+          ${item.enchantLevel > 0 ? `<span class="slot-ench">+${item.enchantLevel}</span>` : ''}
+          ${item.quantity > 1 ? `<span class="slot-qty">${item.quantity}</span>` : ''}
+        </div>
+      `);
+    }
 
     this.overlay.innerHTML = `
-      <div class="medieval-panel modal-box">
+      <div class="medieval-panel modal-box inv-classic-box ${activeScroll ? 'enchant-cursor-mode' : ''}">
         <div class="modal-header">
-          <h3>🎒 裝備欄、角色屬性與背包衝裝</h3>
-          <div style="display:flex;align-items:center;gap:12px;">
-            <span style="color:#facc15;font-weight:700;font-size:13px;">💰 金幣：${this.self.gold.toLocaleString()}</span>
-            <button class="medieval-btn" id="inv-close-btn">關閉 (ESC)</button>
+          <div class="modal-title-group">
+            <h3>裝備與行囊</h3>
+            <span class="modal-subtitle">雙擊穿脫或使用・單擊卷軸啟動強化</span>
+          </div>
+          <div class="modal-header-right">
+            <span class="gold-readout">金幣 ${self.gold.toLocaleString()}</span>
+            <button class="medieval-btn" id="inv-close-btn">關閉</button>
           </div>
         </div>
-        <div class="modal-body">
+
+        <div class="modal-body inv-classic-body">
           ${
             activeScroll && activeScrollTpl
               ? `
             <div class="enchant-banner">
               <div>
-                ✨ <strong>衝裝模式進行中</strong>：已選擇【${activeScrollTpl.name}】(剩餘 ${activeScroll.quantity} 張)，請直接點擊下方發亮的「已穿戴裝備」或「背包裝備」進行強化！
+                <strong>強化施法中</strong>：已備妥【${activeScrollTpl.name}】（餘 ${activeScroll.quantity} 張），請直接單擊發光裝備格進行強化。
               </div>
-              <button class="medieval-btn" id="cancel-enchant-btn">取消衝裝</button>
+              <button class="medieval-btn" id="cancel-enchant-btn">取消施法</button>
             </div>
           `
               : ''
           }
 
-          <div class="inv-layout">
-            <!-- Left: Character Stats & Equipped Slots -->
-            <div>
-              <div style="background:#120e0b;border:1px solid #4e3b23;border-radius:4px;padding:10px;margin-bottom:10px;font-size:12px;line-height:1.65;">
-                <div style="color:#fde68a;font-weight:700;font-size:14px;">${this.self.name}</div>
-                <div style="color:#c8b698;">Lv.${this.self.level} ${CLASSES[this.self.classType].name}</div>
-                <div style="margin-top:4px;display:grid;grid-template-columns:1fr 1fr;gap:4px;">
-                  <div>攻擊力：<strong style="color:#f87171;">${this.self.atk}</strong></div>
-                  <div>防禦力：<strong style="color:#60a5fa;">${this.self.def}</strong></div>
-                  <div>HP：${this.self.hp}/${this.self.maxHp}</div>
-                  <div>MP：${this.self.mp}/${this.self.maxMp}</div>
-                </div>
-                <div style="margin-top:4px;color:#93c5fd;">
-                  正義值：${this.self.alignment} (${getAlignmentLabel(this.self.alignment)})
+          <div class="inv-paperdoll-layout">
+            <!-- Left: Classic Lineage Paperdoll + Stat Ledger -->
+            <div class="paperdoll-column">
+              <div class="paperdoll-stage">
+                <canvas id="paperdoll-hero-canvas" width="132" height="156"></canvas>
+                ${this.renderPaperdollSlot('helmet', equippedBySlot.get('helmet'))}
+                ${this.renderPaperdollSlot('weapon', equippedBySlot.get('weapon'))}
+                ${this.renderPaperdollSlot('armor', equippedBySlot.get('armor'))}
+                ${this.renderPaperdollSlot('shield', equippedBySlot.get('shield'))}
+                <div class="pd-slot pd-slot-cloak occupied cosmetic" data-slot-kind="cloak">
+                  <span class="pd-slot-label">${SLOT_LABELS.cloak}</span>
+                  <span class="pd-cloak-crest">${CLASSES[self.classType].name}</span>
                 </div>
               </div>
 
-              <div style="font-size:12px;color:#d4af37;font-weight:700;margin-bottom:6px;">已穿戴裝備（支援直接衝裝）</div>
-              ${(['weapon', 'armor', 'helmet', 'shield'] as EquipSlot[])
-                .map((slot) => {
-                  const eq = equippedBySlot.get(slot);
-                  const tpl = eq ? getItemTemplate(eq.itemTemplateId) : undefined;
-                  const eligible = eq ? this.isEligibleEnchantTarget(eq) : false;
-                  const chance = eq ? this.getEnchantChance(eq) : 0;
-                  return `
-                  <div class="equip-slot-row ${eligible ? 'enchant-target' : ''}" data-eq-item-id="${eq?.id ?? ''}" data-eligible="${eligible ? '1' : '0'}">
-                    <div class="icon-box">${tpl ? getSvgIcon(tpl.iconKey) : '<span style="font-size:11px;color:#57534e;">空</span>'}</div>
-                    <div style="flex:1;min-width:0;">
-                      <div style="font-size:11px;color:#a8987c;">${SLOT_LABELS[slot]}</div>
-                      ${
-                        eq && tpl
-                          ? `
-                        <div style="font-size:12px;font-weight:700;color:${eq.enchantLevel >= 7 ? '#fde047' : '#f3e8d2'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                          ${eq.enchantLevel > 0 ? `+${eq.enchantLevel} ` : ''}${tpl.name}
-                        </div>
-                        <div style="font-size:10px;color:#94a3b8;">
-                          ${tpl.atk ? `ATK +${tpl.atk + eq.enchantLevel * 3}` : ''}${tpl.def ? `DEF +${tpl.def + eq.enchantLevel * 2}` : ''}
-                          ${eligible ? ` <span style="color:#4ade80;font-weight:700;">[點擊強化 ${chance}%]</span>` : ''}
-                        </div>
-                      `
-                          : '<div style="font-size:12px;color:#57534e;">尚未裝備</div>'
-                      }
-                    </div>
-                    ${
-                      eq && !eligible
-                        ? `<button class="medieval-btn" data-unequip-id="${eq.id}" style="padding:3px 7px;font-size:11px;">卸下</button>`
-                        : ''
-                    }
-                  </div>
-                `;
-                })
-                .join('')}
+              <div class="stat-ledger">
+                <div class="ledger-head">
+                  <span class="ledger-name">${self.name}</span>
+                  <span class="ledger-class">Lv.${self.level} ${CLASSES[self.classType].name}</span>
+                </div>
+                <div class="ledger-grid">
+                  <div class="ledger-cell"><span>攻擊力</span><strong class="val-atk">${self.atk}</strong></div>
+                  <div class="ledger-cell"><span>防禦力</span><strong class="val-def">${self.def}</strong></div>
+                  <div class="ledger-cell"><span>體力</span><strong>${self.hp}/${self.maxHp}</strong></div>
+                  <div class="ledger-cell"><span>魔力</span><strong>${self.mp}/${self.maxMp}</strong></div>
+                </div>
+                <div class="ledger-align">正義值 ${self.alignment}（${getAlignmentLabel(self.alignment)}）</div>
+              </div>
             </div>
 
-            <!-- Right: Backpack Grid -->
-            <div>
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-                <span style="font-size:12px;color:#d4af37;font-weight:700;">冒險背包 (${backpackItems.length} 項)</span>
-                <span style="font-size:11px;color:#a8987c;">提示：武器安定 +6 / 防具安定 +4，過安定失敗裝備蒸發</span>
+            <!-- Right: High-Density 5x6 Cast-Iron Slot Grid -->
+            <div class="backpack-column">
+              <div class="backpack-bar">
+                <span class="bp-title">冒險行囊（${backpackItems.length} / ${totalSlots}）</span>
+                <span class="bp-rule">武器安定 +6・防具安定 +4</span>
               </div>
-              <div class="inv-grid">
-                ${
-                  backpackItems.length === 0
-                    ? '<div style="color:#78716c;font-size:12px;grid-column:1/-1;padding:24px;text-align:center;">背包目前空空如也</div>'
-                    : backpackItems
-                        .map((item) => {
-                          const tpl = getItemTemplate(item.itemTemplateId);
-                          if (!tpl) return '';
-                          const isScroll = tpl.category === 'scroll_weapon' || tpl.category === 'scroll_armor';
-                          const isEquip = Boolean(tpl.equipSlot);
-                          const isConsumable = tpl.category === 'potion' || tpl.category === 'scroll_return';
-                          const eligible = this.isEligibleEnchantTarget(item);
-                          const chance = isEquip ? this.getEnchantChance(item) : 0;
-                          const isSelectedScroll = this.activeScrollId === item.id;
-
-                          return `
-                          <div class="inv-item-card ${item.enchantLevel >= 7 ? 'enchant-glow' : ''} ${eligible ? 'enchant-target' : ''} ${isSelectedScroll ? 'enchant-glow' : ''}" data-bp-item-id="${item.id}" data-eligible="${eligible ? '1' : '0'}">
-                            <div style="display:flex;align-items:center;gap:7px;">
-                              <div class="icon-box">${getSvgIcon(tpl.iconKey)}</div>
-                              <div style="flex:1;min-width:0;">
-                                <div style="font-size:12px;font-weight:700;color:${item.enchantLevel >= 7 ? '#fde047' : '#f3e8d2'};line-height:1.25;">
-                                  ${item.enchantLevel > 0 ? `+${item.enchantLevel} ` : ''}${tpl.name}
-                                </div>
-                                ${item.quantity > 1 ? `<div style="font-size:11px;color:#fbbf24;">數量：x${item.quantity}</div>` : ''}
-                              </div>
-                            </div>
-                            <div style="font-size:10px;color:#a8987c;line-height:1.35;">
-                              ${tpl.atk ? `ATK +${tpl.atk + item.enchantLevel * 3} ` : ''}
-                              ${tpl.def ? `DEF +${tpl.def + item.enchantLevel * 2} ` : ''}
-                              ${!tpl.atk && !tpl.def ? tpl.description.slice(0, 26) : ''}
-                            </div>
-                            <div style="display:flex;gap:4px;margin-top:auto;">
-                              ${
-                                eligible
-                                  ? `<button class="medieval-btn primary" data-do-enchant-id="${item.id}" style="width:100%;padding:4px;font-size:11px;">強化 (${chance}%)</button>`
-                                  : isScroll
-                                    ? `<button class="medieval-btn primary" data-select-scroll-id="${item.id}" style="width:100%;padding:4px;font-size:11px;">使用衝裝</button>`
-                                    : isEquip
-                                      ? `<button class="medieval-btn" data-equip-id="${item.id}" style="width:100%;padding:4px;font-size:11px;">穿戴</button>`
-                                      : isConsumable
-                                        ? `<button class="medieval-btn" data-use-id="${item.id}" style="width:100%;padding:4px;font-size:11px;">使用</button>`
-                                        : ''
-                              }
-                            </div>
-                          </div>
-                        `;
-                        })
-                        .join('')
-                }
+              <div class="inv-slot-grid">
+                ${gridCellsHtml.join('')}
               </div>
             </div>
           </div>
         </div>
+        <div id="inv-tooltip" class="inv-tooltip"></div>
       </div>
     `;
+
+    // Render hero portrait inside paperdoll niche
+    const pdCanvas = this.overlay.querySelector('#paperdoll-hero-canvas') as HTMLCanvasElement | null;
+    if (pdCanvas) {
+      const pctx = pdCanvas.getContext('2d');
+      if (pctx) {
+        pctx.clearRect(0, 0, pdCanvas.width, pdCanvas.height);
+        const spriteKey = `hero_${self.classType}`;
+        const sprite = assets.getSprite(spriteKey);
+        // Subtle radial stone backdrop glow
+        const g = pctx.createRadialGradient(66, 92, 8, 66, 92, 64);
+        g.addColorStop(0, 'rgba(182, 144, 76, 0.16)');
+        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        pctx.fillStyle = g;
+        pctx.fillRect(0, 0, 132, 156);
+        // Contact shadow
+        pctx.fillStyle = 'rgba(0,0,0,0.55)';
+        pctx.beginPath();
+        pctx.ellipse(66, 136, 26, 9, 0, 0, Math.PI * 2);
+        pctx.fill();
+        if (sprite) {
+          const dh = 114;
+          const dw = Math.round((sprite.cellW / Math.max(1, sprite.cellH)) * dh);
+          pctx.drawImage(
+            sprite.img,
+            0,
+            0,
+            sprite.cellW,
+            sprite.cellH,
+            66 - dw * sprite.spec.anchorX,
+            136 - dh * sprite.spec.anchorY,
+            dw,
+            dh,
+          );
+        }
+      }
+    }
+
+    const tooltip = this.overlay.querySelector('#inv-tooltip') as HTMLElement;
+    const modalBox = this.overlay.querySelector('.inv-classic-box') as HTMLElement;
+
+    const showTooltip = (e: MouseEvent, html: string) => {
+      tooltip.innerHTML = html;
+      tooltip.style.display = 'block';
+      const boxRect = modalBox.getBoundingClientRect();
+      let left = e.clientX - boxRect.left + 14;
+      let top = e.clientY - boxRect.top + 14;
+      const tw = tooltip.offsetWidth || 220;
+      const th = tooltip.offsetHeight || 110;
+      if (left + tw > boxRect.width - 10) left = e.clientX - boxRect.left - tw - 14;
+      if (top + th > boxRect.height - 10) top = boxRect.height - th - 10;
+      tooltip.style.left = `${Math.max(8, left)}px`;
+      tooltip.style.top = `${Math.max(8, top)}px`;
+    };
+
+    const hideTooltip = () => {
+      tooltip.style.display = 'none';
+    };
 
     this.overlay.querySelector('#inv-close-btn')?.addEventListener('click', () => this.close());
     this.overlay.querySelector('#cancel-enchant-btn')?.addEventListener('click', () => {
@@ -260,58 +375,53 @@ export class InventoryModal {
       this.render();
     });
 
-    // Clicking an eligible equipped item triggers enchant
-    this.overlay.querySelectorAll<HTMLElement>('[data-eq-item-id]').forEach((el) => {
-      el.addEventListener('click', (e) => {
-        if ((e.target as HTMLElement).closest('button')) return;
-        if (el.dataset.eligible === '1' && this.activeScrollId !== null) {
-          const targetId = el.dataset.eqItemId;
-          if (targetId) {
-            this.callbacks.onEnchant(this.activeScrollId, targetId);
-          }
+    // Cloak cosmetic slot tooltip
+    const cloakEl = this.overlay.querySelector('[data-slot-kind="cloak"]') as HTMLElement | null;
+    if (cloakEl) {
+      const cloakHtml = `
+        <div class="tt-title" style="color:#d4af52;">${CLASS_CLOAK_NAME[self.classType] ?? '冒險者披風'}</div>
+        <div class="tt-desc">各職業專屬制式披風，展現亞丁戰士的榮耀徽記。</div>
+      `;
+      cloakEl.addEventListener('mouseenter', (e) => showTooltip(e as MouseEvent, cloakHtml));
+      cloakEl.addEventListener('mousemove', (e) => showTooltip(e as MouseEvent, cloakHtml));
+      cloakEl.addEventListener('mouseleave', hideTooltip);
+    }
+
+    // Bind hover Tooltip, single-click Scroll/Enchant, and double-click Equip/Use on all slots
+    this.overlay.querySelectorAll<HTMLElement>('[data-item-id]').forEach((el) => {
+      const itemId = el.dataset.itemId;
+      if (!itemId) return;
+      const item = this.inventory.find((i) => i.id === itemId);
+      if (!item) return;
+      const tpl = getItemTemplate(item.itemTemplateId);
+      if (!tpl) return;
+      const isEquipped = el.dataset.slotKind === 'equip';
+
+      el.addEventListener('mouseenter', (e) => showTooltip(e as MouseEvent, this.buildTooltipHtml(item, isEquipped)));
+      el.addEventListener('mousemove', (e) => showTooltip(e as MouseEvent, this.buildTooltipHtml(item, isEquipped)));
+      el.addEventListener('mouseleave', hideTooltip);
+
+      el.addEventListener('click', () => {
+        if (this.activeScrollId !== null && el.dataset.eligible === '1') {
+          this.lastEnchantFlash = { itemId: item.id, ok: true, at: Date.now() };
+          this.callbacks.onEnchant(this.activeScrollId, item.id);
+          return;
+        }
+        if (tpl.category === 'scroll_weapon' || tpl.category === 'scroll_armor') {
+          this.activeScrollId = this.activeScrollId === item.id ? null : item.id;
+          this.render();
         }
       });
-    });
 
-    // Unequip buttons
-    this.overlay.querySelectorAll<HTMLElement>('[data-unequip-id]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (btn.dataset.unequipId) this.callbacks.onEquip(btn.dataset.unequipId);
-      });
-    });
-
-    // Equip buttons
-    this.overlay.querySelectorAll<HTMLElement>('[data-equip-id]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (btn.dataset.equipId) this.callbacks.onEquip(btn.dataset.equipId);
-      });
-    });
-
-    // Use consumable buttons
-    this.overlay.querySelectorAll<HTMLElement>('[data-use-id]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (btn.dataset.useId) this.callbacks.onUseItem(btn.dataset.useId);
-      });
-    });
-
-    // Select scroll for enchanting
-    this.overlay.querySelectorAll<HTMLElement>('[data-select-scroll-id]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.activeScrollId = btn.dataset.selectScrollId ?? null;
-        this.render();
-      });
-    });
-
-    // Execute enchant on backpack target
-    this.overlay.querySelectorAll<HTMLElement>('[data-do-enchant-id]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (this.activeScrollId !== null && btn.dataset.doEnchantId) {
-          this.callbacks.onEnchant(this.activeScrollId, btn.dataset.doEnchantId);
+      el.addEventListener('dblclick', () => {
+        if (this.activeScrollId !== null) return;
+        if (tpl.category === 'scroll_weapon' || tpl.category === 'scroll_armor') {
+          this.activeScrollId = item.id;
+          this.render();
+        } else if (tpl.equipSlot) {
+          this.callbacks.onEquip(item.id);
+        } else if (tpl.category === 'potion' || tpl.category === 'scroll_return') {
+          this.callbacks.onUseItem(item.id);
         }
       });
     });

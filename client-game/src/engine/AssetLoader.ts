@@ -24,6 +24,8 @@ export interface PropEntry {
   light?: PropLightSpec;
 }
 
+export type AnimFrameSpec = number | number[];
+
 export interface SpriteEntry {
   src: string;
   cols: number;
@@ -33,9 +35,11 @@ export interface SpriteEntry {
   anchorX: number;
   anchorY: number;
   animations: {
-    idle: number;
-    walk: number;
-    attack: number;
+    idle: AnimFrameSpec;
+    walk: AnimFrameSpec;
+    attack: AnimFrameSpec;
+    hit?: AnimFrameSpec;
+    death?: AnimFrameSpec;
   };
 }
 
@@ -62,6 +66,19 @@ export interface LoadedSprite {
   cellH: number;
   drawW: number;
   drawH: number;
+  frames: {
+    idle: number[];
+    walk: number[];
+    attack: number[];
+    hit: number[];
+    death: number[];
+  };
+}
+
+function normalizeFrames(spec: AnimFrameSpec | undefined, fallback: number[]): number[] {
+  if (spec === undefined) return fallback;
+  if (Array.isArray(spec)) return spec.length > 0 ? spec : fallback;
+  return [spec];
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -73,6 +90,25 @@ function loadImage(src: string): Promise<HTMLImageElement> {
     img.src = src;
   });
 }
+
+// Graceful fallback mapping for upcoming v3 landmark props until AI art atlas drops in
+const PROP_FALLBACKS: Record<string, string> = {
+  church_gothic: 'house_medieval',
+  market_stall: 'house_medieval',
+  tree_pine_lush: 'tree_pine',
+  tree_oak_ancient: 'tree_pine',
+  bush_wild: 'tree_pine',
+  stone_bridge: 'wall_gothic',
+  orc_palisade: 'wall_gothic',
+  orc_tent: 'house_medieval',
+  campfire: 'brazier_fire',
+  crates_barrels: 'gravestone',
+  iron_fence: 'wall_gothic',
+  broken_arch: 'ruin_pillar',
+  dungeon_gate: 'gate_pillar',
+  obsidian_pillar: 'ruin_pillar',
+  mountain_rock: 'gate_pillar',
+};
 
 class AssetManager {
   private manifest: AssetManifest | null = null;
@@ -176,7 +212,20 @@ class AssetManager {
                 drawW = cellW;
                 drawH = cellH;
               }
-              this.sprites.set(key, { spec: entry, img, cellW, cellH, drawW, drawH });
+              const idle = normalizeFrames(entry.animations.idle, [0]);
+              const walk = normalizeFrames(entry.animations.walk, idle);
+              const attack = normalizeFrames(entry.animations.attack, idle);
+              const hit = normalizeFrames(entry.animations.hit, idle);
+              const death = normalizeFrames(entry.animations.death, idle);
+              this.sprites.set(key, {
+                spec: entry,
+                img,
+                cellW,
+                cellH,
+                drawW,
+                drawH,
+                frames: { idle, walk, attack, hit, death },
+              });
             })
             .catch(() => {}),
         );
@@ -204,7 +253,10 @@ class AssetManager {
   }
 
   getProp(key: string): LoadedProp | undefined {
-    return this.props.get(key);
+    const direct = this.props.get(key);
+    if (direct) return direct;
+    const fb = PROP_FALLBACKS[key];
+    return fb ? this.props.get(fb) : undefined;
   }
 
   getSprite(key: string): LoadedSprite | undefined {

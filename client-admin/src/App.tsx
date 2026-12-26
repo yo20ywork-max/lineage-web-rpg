@@ -8,10 +8,10 @@ import type {
   UserProfile,
 } from '@lineage/shared';
 import {
+  Crown,
   ExternalLink,
-  LayoutDashboard,
   LogOut,
-  Megaphone,
+  ScrollText,
   Shield,
   Sliders,
   Users,
@@ -76,7 +76,6 @@ export function App() {
         const verified = await adminApi.verifyGm();
         setGmUser(verified);
 
-        // Attach scoped Firestore realtime listener for the signed-in GM profile
         profileUnsub = onSnapshot(
           doc(db, 'users', fbUser.uid),
           (snap) => {
@@ -97,7 +96,7 @@ export function App() {
         );
       } catch (err) {
         setGmUser(null);
-        setLoginErr(err instanceof Error ? err.message : '此 Google 帳號不具 GM 管理員權限。');
+        setLoginErr(err instanceof Error ? err.message : '此 Google 帳號不具王國中樞管理員權限。');
       } finally {
         setAuthLoading(false);
       }
@@ -189,20 +188,20 @@ export function App() {
 
   if (!gmUser) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-100 p-4">
-        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-lg">
-          <div className="mb-6 flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-600 text-white">
+      <div className="flex min-h-screen items-center justify-center p-4">
+        <div className="aden-panel w-full max-w-md p-8">
+          <div className="mb-6 flex items-center gap-3.5 border-b border-[#4a3820] pb-5">
+            <div className="flex h-12 w-12 items-center justify-center rounded-sm border border-[#cfa85a] bg-gradient-to-b from-[#5e4118] to-[#2b1c09] text-[#f4d890] shadow-inner">
               <Shield className="h-6 w-6" />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-slate-900">亞丁紀元 GM 管理後台</h1>
-              <p className="text-xs text-slate-500">即時監控、線上玩家干預與全服活動控制台</p>
+              <h1 className="text-xl font-bold tracking-wider text-[#f2dba2]">亞丁王國中樞控制台</h1>
+              <p className="mt-0.5 text-xs text-[#9e8e74]">即時世界監控・冒險者干預・法則調校</p>
             </div>
           </div>
 
           {loginErr && (
-            <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">
+            <div className="mb-4 rounded-sm border border-[#a8322c] bg-[#2e0e0c]/90 px-3.5 py-2.5 text-sm text-[#f7c8c4]">
               {loginErr}
             </div>
           )}
@@ -211,9 +210,9 @@ export function App() {
             type="button"
             onClick={handleGoogleSignIn}
             disabled={authLoading}
-            className="w-full rounded-lg bg-indigo-600 py-3 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+            className="aden-btn aden-btn-primary w-full py-3 text-sm"
           >
-            {authLoading ? '正在驗證管理員身分...' : '使用 Google 帳號登入 GM 控制台'}
+            {authLoading ? '正在核驗王國管理官憑證...' : '使用 Google 帳號登入亞丁中樞'}
           </button>
 
           {showBrowserLink && (
@@ -222,7 +221,7 @@ export function App() {
                 href={getStandaloneUrl()}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#dfc078] hover:underline"
               >
                 Open in Browser to Sign In
                 <ExternalLink className="h-3.5 w-3.5" />
@@ -230,10 +229,10 @@ export function App() {
             </div>
           )}
 
-          <div className="mt-5 flex items-center justify-between rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-            <span>請使用具 GM 權限的 Google 帳號登入</span>
-            <a href={gameHref} className="font-semibold text-indigo-600 hover:underline">
-              返回遊戲大廳
+          <div className="aden-inset mt-5 flex items-center justify-between p-3 text-xs text-[#9e8e74]">
+            <span>僅限授權 GM 帳號進入</span>
+            <a href={gameHref} className="font-bold text-[#dfc078] hover:text-[#f8e2a8]">
+              返回亞丁紀元世界
             </a>
           </div>
         </div>
@@ -241,27 +240,53 @@ export function App() {
     );
   }
 
-  const navItems: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard }> = [
-    { id: 'dashboard', label: '即時監控儀表板', icon: LayoutDashboard },
-    { id: 'players', label: '玩家管理與干預', icon: Users },
-    { id: 'config', label: '全服數值熱調整', icon: Sliders },
-    { id: 'operations', label: '公告與召喚 Boss', icon: Megaphone },
+  const navItems: Array<{ id: NavTab; label: string; desc: string; icon: typeof Crown }> = [
+    {
+      id: 'dashboard',
+      label: '亞丁中樞總覽',
+      desc: '全服在線動態、王國金幣總量、區域首領動向與即時事件卷軸',
+      icon: Crown,
+    },
+    {
+      id: 'players',
+      label: '冒險者名冊與干預',
+      desc: '檢視全服冒險者座標與裝備，即時修改數值、空間傳送、派發武防卷與懲處',
+      icon: Users,
+    },
+    {
+      id: 'config',
+      label: '世界法則調校',
+      desc: '即時熱更新全服經驗倍率、掉寶倍率與過安定值衝裝基礎成功率',
+      icon: Sliders,
+    },
+    {
+      id: 'operations',
+      label: '王國詔書與首領降臨',
+      desc: '頒布全服頂部跑馬燈詔書，於兩萬里大陸任意座標召喚死亡騎士首領',
+      icon: ScrollText,
+    },
   ];
 
+  const activeNav = navItems.find((n) => n.id === tab)!;
+
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900">
-      <aside className="flex w-64 shrink-0 flex-col border-r border-slate-200 bg-white">
-        <div className="flex items-center gap-2.5 border-b border-slate-200 px-5 py-4">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 text-white">
+    <div className="flex min-h-screen text-[#ece0c6]">
+      {/* Left Cast-Iron Navigation Rail */}
+      <aside className="flex w-68 shrink-0 flex-col border-r border-[#5c4526] bg-[#100d0a]/95 shadow-[4px_0_24px_rgba(0,0,0,0.85)]">
+        <div className="flex items-center gap-3 border-b border-[#4e3a20] bg-gradient-to-b from-[#1e1812] to-[#120e0b] px-5 py-4">
+          <div className="flex h-10 w-10 items-center justify-center rounded-sm border border-[#cfa85a] bg-gradient-to-b from-[#66471b] to-[#2e1e0a] text-[#f4d890] shadow-inner">
             <Shield className="h-5 w-5" />
           </div>
           <div>
-            <div className="text-sm font-bold text-slate-900">亞丁紀元 GM 後台</div>
-            <div className="text-[11px] font-medium text-emerald-600">● 即時連線控制中</div>
+            <div className="text-sm font-bold tracking-wider text-[#f2dba2]">亞丁王國中樞</div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold text-[#5fd18c]">
+              <span className="inline-block h-2 w-2 rounded-full bg-[#4ade80] shadow-[0_0_8px_#4ade80]" />
+              即時連線監控中
+            </div>
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
+        <nav className="flex-1 space-y-1.5 p-3">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -269,69 +294,70 @@ export function App() {
               <button
                 key={item.id}
                 onClick={() => setTab(item.id)}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-sm font-semibold transition ${
+                className={`flex w-full items-center gap-2.5 rounded-sm border px-3.5 py-2.5 text-left text-sm font-bold tracking-wide transition ${
                   active
-                    ? 'bg-indigo-50 text-indigo-700'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    ? 'border-[#cfa85a] bg-gradient-to-r from-[#3a2a14] via-[#2b1f10] to-[#1a130b] text-[#fae6b0] shadow-[inset_0_0_12px_rgba(207,168,90,0.16)]'
+                    : 'border-transparent text-[#a8967a] hover:border-[#4f3c22] hover:bg-[#1c1610] hover:text-[#ece0c6]'
                 }`}
               >
-                <Icon className="h-4 w-4" />
+                <Icon className={`h-4 w-4 ${active ? 'text-[#e8c468]' : 'text-[#877459]'}`} />
                 {item.label}
               </button>
             );
           })}
         </nav>
 
-        <div className="space-y-2 border-t border-slate-200 p-3">
-          <div className="truncate px-2 text-[11px] text-slate-500">
-            GM：{gmUser.displayName} ({gmUser.email})
+        <div className="space-y-2 border-t border-[#4e3a20] bg-[#0e0b09] p-3">
+          <div className="truncate px-2 text-[11px] text-[#9e8e74]">
+            管理官：{gmUser.displayName} ({gmUser.email})
           </div>
           <a
             href={gameHref}
             target="_blank"
             rel="noreferrer"
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            className="aden-btn w-full px-3 py-2 text-xs text-[#e8c468]"
           >
-            開啟亞丁紀元遊戲端
+            開啟亞丁紀元世界
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
           <button
             onClick={handleLogout}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            className="aden-btn w-full px-3 py-2 text-xs text-[#a8967a]"
           >
             <LogOut className="h-3.5 w-3.5" />
-            登出後台
+            登出中樞
           </button>
         </div>
       </aside>
 
       <main className="flex-1 overflow-y-auto p-6 lg:p-8">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-[#4a3820]/80 pb-4">
           <div>
-            <h2 className="text-2xl font-bold text-slate-900">
-              {navItems.find((n) => n.id === tab)?.label}
-            </h2>
-            <p className="mt-0.5 text-sm text-slate-500">
-              所有變更皆即時套用至亞丁世界並自動存檔，無需重啟伺服器
-            </p>
+            <h2 className="text-2xl font-bold tracking-wider text-[#f4dfa8]">{activeNav.label}</h2>
+            <p className="mt-1 text-xs text-[#a8967a]">{activeNav.desc}</p>
           </div>
           {metrics && (
-            <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold shadow-sm">
-              <span className="text-emerald-600">在線：{metrics.onlineCount} 人</span>
-              <span className="text-slate-300">|</span>
-              <span className="text-amber-700">金幣：{metrics.totalGoldInCirculation.toLocaleString()}</span>
-              <span className="text-slate-300">|</span>
-              <span className="text-indigo-700">EXP {config.expRate}x</span>
+            <div className="aden-panel flex items-center gap-3.5 px-4 py-2 text-xs font-bold">
+              <span className="flex items-center gap-1.5 text-[#68db94]">
+                <span className="h-2 w-2 rounded-full bg-[#4ade80] shadow-[0_0_6px_#4ade80]" />
+                在線 {metrics.onlineCount} 人
+              </span>
+              <span className="text-[#594426]">|</span>
+              <span className="text-[#e6c264]">金幣 {metrics.totalGoldInCirculation.toLocaleString()}</span>
+              <span className="text-[#594426]">|</span>
+              <span className="text-[#9cc2ee]">EXP {config.expRate}x</span>
+              <span className="text-[#594426]">|</span>
+              <span className="text-[#e8988e]">DROP {config.dropRate}x</span>
             </div>
           )}
         </div>
 
         {toast && (
           <div
-            className={`mb-5 rounded-xl border px-4 py-3 text-sm font-semibold shadow-sm ${
+            className={`mb-5 rounded-sm border px-4 py-3 text-sm font-bold shadow-lg ${
               toast.isError
-                ? 'border-rose-200 bg-rose-50 text-rose-800'
-                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                ? 'border-[#b8443c] bg-[#36100e]/95 text-[#fce0dc]'
+                : 'border-[#5ea878] bg-[#132e1e]/95 text-[#d8f7e2]'
             }`}
           >
             {toast.msg}
