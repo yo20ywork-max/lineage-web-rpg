@@ -1,0 +1,23 @@
+{
+  "name": "lineage-web-rpg",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "shared",
+    "server",
+    "client-game",
+    "client-admin"
+  ],
+  "scripts": {
+    "dev": "concurrently -n SERVER,GAME,ADMIN -c blue,yellow,green \"npm run dev -w server\" \"npm run dev -w client-game\" \"npm run dev -w client-admin\"",
+    "build": "npm run build -w shared && npm run build -w server && npm run build -w client-game && npm run build -w client-admin",
+    "typecheck": "npm run typecheck -w shared && npm run typecheck -w server && npm run typecheck -w client-game && npm run typecheck -w client-admin"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3"
+  },
+  "allowScripts": {
+    "better-sqlite3@11.10.0": true
+  }
+}
