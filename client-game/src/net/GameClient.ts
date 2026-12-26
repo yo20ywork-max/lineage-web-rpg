@@ -1,100 +1,87 @@
 import { io, type Socket } from 'socket.io-client';
 import type {
+  CharacterDoc,
   ClassType,
   ClientToServerEvents,
   ServerToClientEvents,
+  UserProfile,
 } from '@lineage/shared';
+import { auth, signOutGoogle } from '../firebase.js';
 
-export const API_BASE = 'http://localhost:3001';
+export const API_BASE =
+  typeof window !== 'undefined' && window.location.port === '5173'
+    ? 'http://localhost:8080'
+    : '';
 
-export interface AuthCharacterSummary {
-  id: number;
-  name: string;
-  class_type: ClassType;
-  level: number;
-  gold: number;
-  alignment: number;
-}
-
-export interface AuthResponse {
-  token: string;
-  account: { id: number; username: string; role: string };
-  characters: AuthCharacterSummary[];
+export interface SessionResponse {
+  user: UserProfile;
+  characters: CharacterDoc[];
 }
 
 export class GameClient {
   public socket: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
-  public token: string | null = localStorage.getItem('lineage_token');
 
-  async login(username: string, password: string): Promise<AuthResponse> {
-    const res = await fetch(`${API_BASE}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '登入失敗');
-    this.token = data.token;
-    localStorage.setItem('lineage_token', data.token);
-    return data as AuthResponse;
+  async getIdToken(forceRefresh = false): Promise<string> {
+    const user = auth.currentUser;
+    if (!user) throw new Error('請先使用 Google 帳號登入。');
+    return user.getIdToken(forceRefresh);
   }
 
-  async register(username: string, password: string): Promise<AuthResponse> {
-    const res = await fetch(`${API_BASE}/api/auth/register`, {
+  async initSession(): Promise<SessionResponse> {
+    const token = await this.getIdToken();
+    const res = await fetch(`${API_BASE}/api/auth/session`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '註冊失敗');
-    this.token = data.token;
-    localStorage.setItem('lineage_token', data.token);
-    return data as AuthResponse;
+    if (!res.ok) throw new Error(data.error || '登入初始化失敗');
+    return data as SessionResponse;
   }
 
-  async fetchCharacters(): Promise<AuthCharacterSummary[]> {
-    if (!this.token) throw new Error('尚未登入');
+  async fetchCharacters(): Promise<SessionResponse> {
+    const token = await this.getIdToken();
     const res = await fetch(`${API_BASE}/api/auth/characters`, {
-      headers: { Authorization: `Bearer ${this.token}` },
+      headers: { Authorization: `Bearer ${token}` },
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || '無法載入角色列表');
-    return data.characters as AuthCharacterSummary[];
+    return data as SessionResponse;
   }
 
-  async createCharacter(name: string, classType: ClassType): Promise<AuthCharacterSummary> {
-    if (!this.token) throw new Error('尚未登入');
+  async createCharacter(name: string, classType: ClassType): Promise<CharacterDoc> {
+    const token = await this.getIdToken();
     const res = await fetch(`${API_BASE}/api/auth/characters`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${this.token}`,
+        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ name, classType }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || '創角失敗');
-    return data.character as AuthCharacterSummary;
+    return data.character as CharacterDoc;
   }
 
   connectSocket(): Socket<ServerToClientEvents, ClientToServerEvents> {
     if (this.socket) {
       this.socket.disconnect();
     }
-    this.socket = io(API_BASE, {
+    this.socket = io(API_BASE || window.location.origin, {
       transports: ['websocket', 'polling'],
       withCredentials: true,
     });
     return this.socket;
   }
 
-  logout(): void {
-    this.token = null;
-    localStorage.removeItem('lineage_token');
-    localStorage.removeItem('lineage_last_char_id');
+  async logout(): Promise<void> {
     if (this.socket) {
       this.socket.disconnect();
       this.socket = null;
     }
+    await signOutGoogle();
   }
 }

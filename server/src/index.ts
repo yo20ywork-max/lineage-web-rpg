@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
 import { Server } from 'socket.io';
@@ -7,9 +9,7 @@ import type {
   ClientToServerEvents,
   ServerToClientEvents,
 } from '@lineage/shared';
-import { DB_FILE_PATH } from './db/database.js';
-import { initSchema } from './db/schema.js';
-import { seedDatabase } from './db/seed.js';
+import { firebaseConfig } from './firebase.js';
 import { ConfigManager } from './game/ConfigManager.js';
 import { GameWorld } from './game/GameWorld.js';
 import { createAdminRouter } from './routes/adminRoutes.js';
@@ -17,12 +17,16 @@ import { createAuthRouter } from './routes/authRoutes.js';
 import { attachAdminSocket } from './socket/adminSocket.js';
 import { attachGameSocket } from './socket/gameSocket.js';
 
-const PORT = Number(process.env.PORT ?? 3001);
+const PORT = Number(process.env.PORT ?? 8080);
+const HOST = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
+
 const ALLOWED_ORIGINS = new Set([
   'http://localhost:5173',
   'http://localhost:5174',
+  'http://localhost:8080',
   'http://127.0.0.1:5173',
   'http://127.0.0.1:5174',
+  'http://127.0.0.1:8080',
 ]);
 
 function checkOrigin(origin: string | undefined, cb: (err: Error | null, allow?: boolean) => void): void {
@@ -31,10 +35,13 @@ function checkOrigin(origin: string | undefined, cb: (err: Error | null, allow?:
     return;
   }
   const normalized = origin.replace(/\/+$/, '');
-  if (ALLOWED_ORIGINS.has(normalized)) {
+  if (
+    ALLOWED_ORIGINS.has(normalized) ||
+    normalized.endsWith('.run.app') ||
+    normalized.endsWith('.cloud.run')
+  ) {
     cb(null, true);
   } else {
-    console.warn(`[CORS] Rejected origin: ${origin}`);
     cb(null, false);
   }
 }
@@ -47,11 +54,6 @@ const corsOptions: cors.CorsOptions = {
   optionsSuccessStatus: 204,
 };
 
-// 1. Initialize SQLite schema & default seed accounts
-initSchema();
-seedDatabase();
-
-// 2. Setup Express + HTTP + Socket.IO with explicit CORS
 const app = express();
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
@@ -69,22 +71,65 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
 
 const adminNs = io.of('/admin');
 const configManager = new ConfigManager();
-const world = new GameWorld(io, adminNs as unknown as import('socket.io').Namespace<Record<string, never>, AdminServerToClientEvents>, configManager);
+const world = new GameWorld(
+  io,
+  adminNs as unknown as import('socket.io').Namespace<Record<string, never>, AdminServerToClientEvents>,
+  configManager,
+);
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, dbPath: DB_FILE_PATH, uptime: process.uptime() });
+  res.json({
+    ok: true,
+    projectId: firebaseConfig.projectId,
+    databaseId: firebaseConfig.firestoreDatabaseId,
+    uptime: process.uptime(),
+  });
 });
 app.use('/api/auth', createAuthRouter());
 app.use('/api/admin', createAdminRouter(world));
 
+// Serve built production SPAs on Cloud Run (Game Client at /, GM Admin at /admin)
+const rootDir = fs.existsSync(path.resolve(process.cwd(), 'client-game/dist'))
+  ? process.cwd()
+  : path.resolve(process.cwd(), '..');
+const adminDist = path.resolve(rootDir, 'client-admin/dist');
+const gameDist = path.resolve(rootDir, 'client-game/dist');
+
+if (fs.existsSync(adminDist)) {
+  app.use('/admin', express.static(adminDist));
+  app.get('/admin/*', (_req, res) => {
+    res.sendFile(path.join(adminDist, 'index.html'));
+  });
+}
+
+if (fs.existsSync(gameDist)) {
+  app.use(express.static(gameDist));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/socket.io/') || req.path.startsWith('/admin')) {
+      next();
+      return;
+    }
+    res.sendFile(path.join(gameDist, 'index.html'));
+  });
+}
+
 attachGameSocket(io, world);
-attachAdminSocket(adminNs as unknown as import('socket.io').Namespace<Record<string, never>, AdminServerToClientEvents>, world);
+attachAdminSocket(
+  adminNs as unknown as import('socket.io').Namespace<Record<string, never>, AdminServerToClientEvents>,
+  world,
+);
 
-world.start();
+async function boot(): Promise<void> {
+  await world.init();
+  world.start();
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`[SERVER] Lineage Web RPG running on http://localhost:${PORT}`);
+  });
+}
 
-httpServer.listen(PORT, () => {
-  console.log(`[SERVER] Lineage Web RPG core running on http://localhost:${PORT}`);
-  console.log(`[SERVER] SQLite database ready at ${DB_FILE_PATH}`);
+boot().catch((err) => {
+  console.error('[SERVER] Fatal boot error:', err);
+  process.exit(1);
 });
 
 process.on('SIGINT', () => {

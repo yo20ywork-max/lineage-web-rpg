@@ -3,7 +3,7 @@ import { getSvgIcon } from '../engine/ItemIcons.js';
 
 export interface ShopModalCallbacks {
   onBuy: (npcId: string, itemTemplateId: string, quantity: number) => void;
-  onSell: (npcId: string, inventoryItemId: number, quantity: number) => void;
+  onSell: (npcId: string, inventoryItemId: string, quantity: number) => void;
 }
 
 export class ShopModal {
@@ -143,7 +143,7 @@ export class ShopModal {
 
     this.overlay.querySelectorAll<HTMLElement>('[data-sell-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.callbacks.onSell(npc.id, Number(btn.dataset.sellId), Number(btn.dataset.sellQty || 1));
+        this.callbacks.onSell(npc.id, String(btn.dataset.sellId), Number(btn.dataset.sellQty || 1));
       });
     });
   }

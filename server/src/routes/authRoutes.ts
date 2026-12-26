@@ -1,128 +1,119 @@
-import { Router, type Request, type Response } from 'express';
-import { CLASSES, type ClassType } from '@lineage/shared';
-import { hashPassword, signToken, verifyPassword, verifyToken } from '../auth/token.js';
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import { CLASSES, type ClassType, type UserProfile } from '@lineage/shared';
 import {
-  createAccount,
-  createCharacter,
-  findAccountById,
-  findAccountByUsername,
+  createCharacterDoc,
   findCharacterByName,
-  listCharactersByAccount,
-  updateAccountLastLogin,
-} from '../db/repositories.js';
+  listCharactersByOwner,
+  upsertUserFromFirebase,
+} from '../db/firestoreRepo.js';
+import { adminAuth } from '../firebase.js';
+
+interface AuthedRequest extends Request {
+  userProfile?: UserProfile;
+}
+
+async function requireFirebaseUser(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+  const authHeader = req.headers.authorization;
+  const idToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : undefined;
+  if (!idToken) {
+    res.status(401).json({ error: '請先使用 Google 帳號登入。' });
+    return;
+  }
+  try {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const profile = await upsertUserFromFirebase({
+      uid: decoded.uid,
+      email: decoded.email,
+      name: decoded.name,
+    });
+    if (profile.isBanned) {
+      res.status(403).json({ error: `此帳號已被封鎖：${profile.banReason || '違反遊戲規章'}` });
+      return;
+    }
+    req.userProfile = profile;
+    next();
+  } catch {
+    res.status(401).json({ error: '登入憑證無效或已過期，請重新登入。' });
+  }
+}
 
 export function createAuthRouter(): Router {
   const router = Router();
 
-  router.post('/register', (req: Request, res: Response) => {
-    const username = String(req.body?.username ?? '').trim();
-    const password = String(req.body?.password ?? '');
-    if (username.length < 3 || username.length > 20 || !/^[a-zA-Z0-9_]+$/.test(username)) {
-      res.status(400).json({ error: '帳號需為 3~20 字元英數字或底線。' });
-      return;
+  router.post('/session', requireFirebaseUser, async (req: AuthedRequest, res: Response) => {
+    try {
+      const profile = req.userProfile!;
+      let characters = await listCharactersByOwner(profile.uid);
+      // Auto-create a starter Lv.5 Knight on first sign-in so players can jump right in!
+      if (characters.length === 0) {
+        const baseName = (profile.displayName || '亞丁勇者').replace(/\s+/g, '').slice(0, 8) || '亞丁勇者';
+        const suffix = profile.uid.slice(0, 3);
+        const existing = await findCharacterByName(baseName);
+        const charName = existing ? `${baseName}_${suffix}` : baseName;
+        const starter = await createCharacterDoc({
+          ownerId: profile.uid,
+          ownerEmail: profile.email,
+          name: charName,
+          classType: 'knight',
+          level: 5,
+          gold: 5000,
+        });
+        characters = [starter];
+      }
+      res.json({ user: profile, characters });
+    } catch (err) {
+      console.error('[auth/session]', err);
+      res.status(500).json({ error: '初始化冒險者資料失敗，請稍後再試。' });
     }
-    if (password.length < 4) {
-      res.status(400).json({ error: '密碼長度至少 4 字元。' });
-      return;
-    }
-    if (findAccountByUsername(username)) {
-      res.status(409).json({ error: '此帳號名稱已被註冊。' });
-      return;
-    }
-
-    const account = createAccount(username, hashPassword(password), 'player');
-    updateAccountLastLogin(account.id);
-    const token = signToken({ accountId: account.id, username: account.username, role: account.role });
-    res.json({
-      token,
-      account: { id: account.id, username: account.username, role: account.role },
-      characters: [],
-    });
   });
 
-  router.post('/login', (req: Request, res: Response) => {
-    const username = String(req.body?.username ?? '').trim();
-    const password = String(req.body?.password ?? '');
-    const account = findAccountByUsername(username);
-    if (!account || !verifyPassword(password, account.password_hash)) {
-      res.status(401).json({ error: '帳號或密碼錯誤。' });
-      return;
+  router.get('/characters', requireFirebaseUser, async (req: AuthedRequest, res: Response) => {
+    try {
+      const characters = await listCharactersByOwner(req.userProfile!.uid);
+      res.json({ user: req.userProfile, characters });
+    } catch (err) {
+      console.error('[auth/characters GET]', err);
+      res.status(500).json({ error: '無法載入角色列表。' });
     }
-    if (account.is_banned === 1) {
-      res.status(403).json({ error: `此帳號已被封鎖：${account.ban_reason || '違反遊戲規章'}` });
-      return;
-    }
-
-    updateAccountLastLogin(account.id);
-    const token = signToken({ accountId: account.id, username: account.username, role: account.role });
-    const characters = listCharactersByAccount(account.id);
-    res.json({
-      token,
-      account: { id: account.id, username: account.username, role: account.role },
-      characters,
-    });
   });
 
-  router.get('/characters', (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : undefined;
-    const payload = verifyToken(token);
-    if (!payload) {
-      res.status(401).json({ error: '登入憑證無效或已過期。' });
-      return;
-    }
-    const account = findAccountById(payload.accountId);
-    if (!account || account.is_banned === 1) {
-      res.status(403).json({ error: '帳號無法使用或已被封鎖。' });
-      return;
-    }
-    const characters = listCharactersByAccount(account.id);
-    res.json({ characters });
-  });
+  router.post('/characters', requireFirebaseUser, async (req: AuthedRequest, res: Response) => {
+    try {
+      const profile = req.userProfile!;
+      const existingChars = await listCharactersByOwner(profile.uid);
+      if (existingChars.length >= 4) {
+        res.status(400).json({ error: '每個帳號最多建立 4 隻角色。' });
+        return;
+      }
 
-  router.post('/characters', (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : undefined;
-    const payload = verifyToken(token);
-    if (!payload) {
-      res.status(401).json({ error: '請先登入帳號。' });
-      return;
-    }
-    const account = findAccountById(payload.accountId);
-    if (!account || account.is_banned === 1) {
-      res.status(403).json({ error: '帳號已被封鎖。' });
-      return;
-    }
+      const name = String(req.body?.name ?? '').trim();
+      const classType = String(req.body?.classType ?? '') as ClassType;
+      if (name.length < 2 || name.length > 14) {
+        res.status(400).json({ error: '角色名稱需為 2~14 字元。' });
+        return;
+      }
+      if (!CLASSES[classType]) {
+        res.status(400).json({ error: '請選擇有效職業（王族、騎士、妖精、法師）。' });
+        return;
+      }
+      if (await findCharacterByName(name)) {
+        res.status(409).json({ error: '角色名稱已被使用，請換一個名稱。' });
+        return;
+      }
 
-    const existingChars = listCharactersByAccount(account.id);
-    if (existingChars.length >= 4) {
-      res.status(400).json({ error: '每個帳號最多建立 4 隻角色。' });
-      return;
+      const character = await createCharacterDoc({
+        ownerId: profile.uid,
+        ownerEmail: profile.email,
+        name,
+        classType,
+        level: 1,
+        gold: 3000,
+      });
+      res.status(201).json({ character });
+    } catch (err) {
+      console.error('[auth/characters POST]', err);
+      res.status(500).json({ error: '建立角色失敗。' });
     }
-
-    const name = String(req.body?.name ?? '').trim();
-    const classType = String(req.body?.classType ?? '') as ClassType;
-    if (name.length < 2 || name.length > 14) {
-      res.status(400).json({ error: '角色名稱需為 2~14 字元。' });
-      return;
-    }
-    if (!CLASSES[classType]) {
-      res.status(400).json({ error: '請選擇有效職業（王族、騎士、妖精、法師）。' });
-      return;
-    }
-    if (findCharacterByName(name)) {
-      res.status(409).json({ error: '角色名稱已被使用，請換一個名稱。' });
-      return;
-    }
-
-    const character = createCharacter({
-      accountId: account.id,
-      name,
-      classType,
-      level: 1,
-      gold: 2000,
-    });
-    res.status(201).json({ character });
   });
 
   return router;

@@ -5,22 +5,22 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc --noEmit",
+    "build": "tsc --noEmit && esbuild src/index.ts --bundle --platform=node --target=node22 --format=esm --packages=external --alias:@lineage/shared=../shared/src/index.ts --outfile=dist/index.mjs",
     "typecheck": "tsc --noEmit",
-    "start": "tsx src/index.ts"
+    "start": "node dist/index.mjs"
   },
   "dependencies": {
     "@lineage/shared": "*",
-    "better-sqlite3": "^11.8.1",
     "cors": "^2.8.5",
     "express": "^4.21.2",
+    "firebase-admin": "^13.0.2",
     "socket.io": "^4.8.1"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.12",
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/node": "^22.10.10",
+    "esbuild": "^0.25.0",
     "tsx": "^4.19.2"
   }
 }

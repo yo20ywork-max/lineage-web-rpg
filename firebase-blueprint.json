@@ -1,0 +1,210 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated player or GM account profile linked to Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name",
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "description": "Account role: player or gm",
+          "pattern": "^(player|gm)$"
+        },
+        "isBanned": {
+          "type": "boolean",
+          "description": "Whether account is banned by GM"
+        },
+        "banReason": {
+          "type": "string",
+          "description": "Optional ban reason",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO timestamp"
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "description": "ISO timestamp"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "isBanned"]
+    },
+    "Character": {
+      "title": "RPG Character",
+      "description": "Persistent player character with stats, position, hotbar, and embedded inventory/equipment.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Character document ID",
+          "maxLength": 64
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "maxLength": 128
+        },
+        "ownerEmail": {
+          "type": "string",
+          "description": "Owner email for GM visibility",
+          "maxLength": 200
+        },
+        "name": {
+          "type": "string",
+          "description": "Unique character name",
+          "maxLength": 20
+        },
+        "classType": {
+          "type": "string",
+          "description": "Character class",
+          "pattern": "^(royal|knight|elf|wizard)$"
+        },
+        "level": {
+          "type": "number",
+          "description": "Character level (1-99)"
+        },
+        "exp": {
+          "type": "number",
+          "description": "Current experience points"
+        },
+        "hp": {
+          "type": "number",
+          "description": "Current HP"
+        },
+        "maxHp": {
+          "type": "number",
+          "description": "Max HP"
+        },
+        "mp": {
+          "type": "number",
+          "description": "Current MP"
+        },
+        "maxMp": {
+          "type": "number",
+          "description": "Max MP"
+        },
+        "gold": {
+          "type": "number",
+          "description": "Gold currency"
+        },
+        "alignment": {
+          "type": "number",
+          "description": "Lawful/Chaotic alignment value"
+        },
+        "posX": {
+          "type": "number",
+          "description": "World X coordinate"
+        },
+        "posY": {
+          "type": "number",
+          "description": "World Y coordinate"
+        },
+        "autoPotionEnabled": {
+          "type": "boolean",
+          "description": "Auto-potion switch"
+        },
+        "autoPotionThreshold": {
+          "type": "number",
+          "description": "Auto-potion HP percent threshold"
+        },
+        "hotbar": {
+          "type": "array",
+          "description": "F1-F8 hotbar bindings"
+        },
+        "inventory": {
+          "type": "array",
+          "description": "Equipped gear and backpack items"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp"
+        }
+      },
+      "required": ["id", "ownerId", "name", "classType", "level", "exp", "hp", "maxHp", "mp", "maxMp", "gold", "alignment"]
+    },
+    "ServerConfig": {
+      "title": "Global Server Config",
+      "description": "Hot-reloadable world multipliers managed by GM.",
+      "type": "object",
+      "properties": {
+        "expRate": {
+          "type": "number",
+          "description": "Experience multiplier"
+        },
+        "dropRate": {
+          "type": "number",
+          "description": "Drop rate multiplier"
+        },
+        "enchantBaseSuccessRate": {
+          "type": "number",
+          "description": "Over-safe enchant base success percentage"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp"
+        }
+      },
+      "required": ["expRate", "dropRate", "enchantBaseSuccessRate"]
+    },
+    "EventLog": {
+      "title": "World Event Log",
+      "description": "Audit and gameplay event log streamed to GM dashboard.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Event log document ID"
+        },
+        "category": {
+          "type": "string",
+          "description": "Event category",
+          "pattern": "^(login|enchant|boss|pvp|gm|loot|system)$"
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable log message",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO timestamp"
+        }
+      },
+      "required": ["id", "category", "message", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": "UserProfile",
+      "description": "Authenticated user profiles with role and ban status (server-managed writes, owner or GM reads)."
+    },
+    "/characters/{characterId}": {
+      "schema": "Character",
+      "description": "Player characters with stats and embedded inventory (server-managed authoritative writes, owner or GM reads)."
+    },
+    "/serverConfig/{configId}": {
+      "schema": "ServerConfig",
+      "description": "Global server multipliers readable by signed-in users, writable only by server Admin SDK."
+    },
+    "/eventLogs/{logId}": {
+      "schema": "EventLog",
+      "description": "Gameplay and GM audit logs readable by GMs, writable only by server Admin SDK."
+    }
+  }
+}

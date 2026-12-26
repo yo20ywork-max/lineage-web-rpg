@@ -1,151 +1,187 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { ITEM_LIST } from '@lineage/shared';
-import { signToken, verifyPassword, verifyToken } from '../auth/token.js';
-import { findAccountById, findAccountByUsername, updateAccountLastLogin } from '../db/repositories.js';
+import { ITEM_LIST, type UserProfile } from '@lineage/shared';
+import { upsertUserFromFirebase } from '../db/firestoreRepo.js';
+import { adminAuth } from '../firebase.js';
 import type { GameWorld } from '../game/GameWorld.js';
 
-function requireGm(req: Request, res: Response, next: NextFunction): void {
+interface GmRequest extends Request {
+  gmProfile?: UserProfile;
+}
+
+async function requireGm(req: GmRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
-  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : undefined;
-  const payload = verifyToken(token);
-  if (!payload || payload.role !== 'gm') {
-    res.status(401).json({ error: '需要 GM 管理員權限。' });
+  const idToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : undefined;
+  if (!idToken) {
+    res.status(401).json({ error: '請先使用 GM 管理員 Google 帳號登入。' });
     return;
   }
-  const acc = findAccountById(payload.accountId);
-  if (!acc || acc.role !== 'gm' || acc.is_banned === 1) {
-    res.status(403).json({ error: 'GM 帳號無效。' });
-    return;
+  try {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const profile = await upsertUserFromFirebase({
+      uid: decoded.uid,
+      email: decoded.email,
+      name: decoded.name,
+    });
+    if (profile.isBanned || profile.role !== 'gm') {
+      res.status(403).json({ error: '此 Google 帳號不具 GM 管理員權限。' });
+      return;
+    }
+    req.gmProfile = profile;
+    next();
+  } catch {
+    res.status(401).json({ error: 'GM 憑證無效或已過期，請重新登入。' });
   }
-  next();
 }
 
 export function createAdminRouter(world: GameWorld): Router {
   const router = Router();
-
-  router.post('/login', (req: Request, res: Response) => {
-    const username = String(req.body?.username ?? '').trim();
-    const password = String(req.body?.password ?? '');
-    const account = findAccountByUsername(username);
-    if (!account || !verifyPassword(password, account.password_hash)) {
-      res.status(401).json({ error: 'GM 帳號或密碼錯誤。' });
-      return;
-    }
-    if (account.role !== 'gm') {
-      res.status(403).json({ error: '此帳號不具 GM 管理權限。' });
-      return;
-    }
-    updateAccountLastLogin(account.id);
-    const token = signToken({ accountId: account.id, username: account.username, role: 'gm' });
-    res.json({
-      token,
-      account: { id: account.id, username: account.username, role: account.role },
-    });
-  });
-
-  // Protected GM routes
   router.use(requireGm);
 
-  router.get('/dashboard', (_req: Request, res: Response) => {
-    res.json(world.getAdminDashboardMetrics());
+  router.get('/me', (req: GmRequest, res: Response) => {
+    res.json({ user: req.gmProfile });
+  });
+
+  router.get('/dashboard', async (_req: Request, res: Response) => {
+    try {
+      res.json(await world.getAdminDashboardMetrics());
+    } catch (err) {
+      console.error('[admin/dashboard]', err);
+      res.status(500).json({ error: '無法載入儀表板數據。' });
+    }
   });
 
   router.get('/items', (_req: Request, res: Response) => {
     res.json({ items: ITEM_LIST });
   });
 
-  router.get('/players', (_req: Request, res: Response) => {
-    res.json({ players: world.getAdminPlayersList() });
+  router.get('/players', async (_req: Request, res: Response) => {
+    try {
+      res.json({ players: await world.getAdminPlayersList() });
+    } catch (err) {
+      console.error('[admin/players]', err);
+      res.status(500).json({ error: '無法載入玩家列表。' });
+    }
   });
 
-  router.patch('/players/:id', (req: Request, res: Response) => {
-    const charId = Number(req.params.id);
-    if (!Number.isInteger(charId)) {
-      res.status(400).json({ error: '無效的角色 ID。' });
-      return;
+  router.patch('/players/:id', async (req: Request, res: Response) => {
+    try {
+      const charId = String(req.params.id);
+      const { level, gold, hp, mp, alignment } = req.body ?? {};
+      const result = await world.adminModifyPlayer(charId, {
+        level: level !== undefined && level !== '' ? Number(level) : undefined,
+        gold: gold !== undefined && gold !== '' ? Number(gold) : undefined,
+        hp: hp !== undefined && hp !== '' ? Number(hp) : undefined,
+        mp: mp !== undefined && mp !== '' ? Number(mp) : undefined,
+        alignment: alignment !== undefined && alignment !== '' ? Number(alignment) : undefined,
+      });
+      if (!result.ok) {
+        res.status(404).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true, players: await world.getAdminPlayersList() });
+    } catch (err) {
+      console.error('[admin/players PATCH]', err);
+      res.status(500).json({ error: '修改玩家數值失敗。' });
     }
-    const { level, gold, hp, mp, alignment } = req.body ?? {};
-    const result = world.adminModifyPlayer(charId, {
-      level: level !== undefined && level !== '' ? Number(level) : undefined,
-      gold: gold !== undefined && gold !== '' ? Number(gold) : undefined,
-      hp: hp !== undefined && hp !== '' ? Number(hp) : undefined,
-      mp: mp !== undefined && mp !== '' ? Number(mp) : undefined,
-      alignment: alignment !== undefined && alignment !== '' ? Number(alignment) : undefined,
-    });
-    if (!result.ok) {
-      res.status(404).json({ error: result.error });
-      return;
-    }
-    res.json({ ok: true, players: world.getAdminPlayersList() });
   });
 
-  router.post('/players/:id/grant-item', (req: Request, res: Response) => {
-    const charId = Number(req.params.id);
-    const itemTemplateId = String(req.body?.itemTemplateId ?? '');
-    const quantity = Number(req.body?.quantity ?? 1);
-    const enchantLevel = Number(req.body?.enchantLevel ?? 0);
+  router.post('/players/:id/grant-item', async (req: Request, res: Response) => {
+    try {
+      const charId = String(req.params.id);
+      const itemTemplateId = String(req.body?.itemTemplateId ?? '');
+      const quantity = Number(req.body?.quantity ?? 1);
+      const enchantLevel = Number(req.body?.enchantLevel ?? 0);
 
-    const result = world.adminGrantItem(charId, itemTemplateId, quantity, enchantLevel);
-    if (!result.ok) {
-      res.status(400).json({ error: result.error });
-      return;
+      const result = await world.adminGrantItem(charId, itemTemplateId, quantity, enchantLevel);
+      if (!result.ok) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true, players: await world.getAdminPlayersList() });
+    } catch (err) {
+      console.error('[admin/grant-item]', err);
+      res.status(500).json({ error: '派發道具失敗。' });
     }
-    res.json({ ok: true, players: world.getAdminPlayersList() });
   });
 
-  router.post('/players/:id/kick', (req: Request, res: Response) => {
-    const charId = Number(req.params.id);
-    const reason = String(req.body?.reason ?? '已被 GM 踢下線。');
-    const result = world.adminKickPlayer(charId, reason);
-    if (!result.ok) {
-      res.status(400).json({ error: result.error });
-      return;
+  router.post('/players/:id/kick', async (req: Request, res: Response) => {
+    try {
+      const charId = String(req.params.id);
+      const reason = String(req.body?.reason ?? '已被 GM 踢下線。');
+      const result = await world.adminKickPlayer(charId, reason);
+      if (!result.ok) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[admin/kick]', err);
+      res.status(500).json({ error: '踢除玩家失敗。' });
     }
-    res.json({ ok: true });
   });
 
-  router.post('/accounts/:accountId/ban', (req: Request, res: Response) => {
-    const accountId = Number(req.params.accountId);
-    const isBanned = Boolean(req.body?.isBanned);
-    const reason = req.body?.reason ? String(req.body.reason) : undefined;
-    world.adminBanAccount(accountId, isBanned, reason);
-    res.json({ ok: true, players: world.getAdminPlayersList() });
+  router.post('/accounts/:uid/ban', async (req: Request, res: Response) => {
+    try {
+      const uid = String(req.params.uid);
+      const isBanned = Boolean(req.body?.isBanned);
+      const reason = req.body?.reason ? String(req.body.reason) : undefined;
+      await world.adminBanAccount(uid, isBanned, reason);
+      res.json({ ok: true, players: await world.getAdminPlayersList() });
+    } catch (err) {
+      console.error('[admin/ban]', err);
+      res.status(500).json({ error: '封鎖操作失敗。' });
+    }
   });
 
   router.get('/config', (_req: Request, res: Response) => {
     res.json(world.configManager.get());
   });
 
-  router.put('/config', (req: Request, res: Response) => {
-    const { expRate, dropRate, enchantBaseSuccessRate } = req.body ?? {};
-    const updated = world.adminUpdateConfig({
-      expRate: expRate !== undefined ? Number(expRate) : undefined,
-      dropRate: dropRate !== undefined ? Number(dropRate) : undefined,
-      enchantBaseSuccessRate:
-        enchantBaseSuccessRate !== undefined ? Number(enchantBaseSuccessRate) : undefined,
-    });
-    res.json(updated);
+  router.put('/config', async (req: Request, res: Response) => {
+    try {
+      const { expRate, dropRate, enchantBaseSuccessRate } = req.body ?? {};
+      const updated = await world.adminUpdateConfig({
+        expRate: expRate !== undefined ? Number(expRate) : undefined,
+        dropRate: dropRate !== undefined ? Number(dropRate) : undefined,
+        enchantBaseSuccessRate:
+          enchantBaseSuccessRate !== undefined ? Number(enchantBaseSuccessRate) : undefined,
+      });
+      res.json(updated);
+    } catch (err) {
+      console.error('[admin/config PUT]', err);
+      res.status(500).json({ error: '更新設定失敗。' });
+    }
   });
 
-  router.post('/announce', (req: Request, res: Response) => {
-    const message = String(req.body?.message ?? '').trim();
-    if (!message) {
-      res.status(400).json({ error: '公告內容不可為空。' });
-      return;
+  router.post('/announce', async (req: Request, res: Response) => {
+    try {
+      const message = String(req.body?.message ?? '').trim();
+      if (!message) {
+        res.status(400).json({ error: '公告內容不可為空。' });
+        return;
+      }
+      await world.adminSendAnnouncement(message);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[admin/announce]', err);
+      res.status(500).json({ error: '發送公告失敗。' });
     }
-    world.adminSendAnnouncement(message);
-    res.json({ ok: true });
   });
 
-  router.post('/spawn-boss', (req: Request, res: Response) => {
-    const x = Number(req.body?.x ?? 30);
-    const y = Number(req.body?.y ?? 17);
-    const result = world.adminSpawnDeathKnight(x, y);
-    if (!result.ok) {
-      res.status(400).json({ error: result.error });
-      return;
+  router.post('/spawn-boss', async (req: Request, res: Response) => {
+    try {
+      const x = Number(req.body?.x ?? 30);
+      const y = Number(req.body?.y ?? 17);
+      const result = await world.adminSpawnDeathKnight(x, y);
+      if (!result.ok) {
+        res.status(400).json({ error: result.error });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      console.error('[admin/spawn-boss]', err);
+      res.status(500).json({ error: '召喚 Boss 失敗。' });
     }
-    res.json(result);
   });
 
   return router;

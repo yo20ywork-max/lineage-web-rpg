@@ -19,16 +19,16 @@ const SLOT_LABELS: Record<EquipSlot, string> = {
 };
 
 export interface InventoryModalCallbacks {
-  onEquip: (inventoryItemId: number) => void;
-  onUseItem: (inventoryItemId: number) => void;
-  onEnchant: (scrollItemId: number, targetItemId: number) => void;
+  onEquip: (inventoryItemId: string) => void;
+  onUseItem: (inventoryItemId: string) => void;
+  onEnchant: (scrollItemId: string, targetItemId: string) => void;
 }
 
 export class InventoryModal {
   private overlay: HTMLElement;
   private callbacks: InventoryModalCallbacks;
   private isOpen = false;
-  private activeScrollId: number | null = null;
+  private activeScrollId: string | null = null;
 
   private self: PlayerPrivateState | null = null;
   private inventory: InventoryItem[] = [];
@@ -49,7 +49,6 @@ export class InventoryModal {
     this.self = self;
     this.inventory = inventory;
     this.config = config;
-    // Clear activeScrollId if scroll was exhausted
     if (this.activeScrollId !== null && !this.inventory.some((i) => i.id === this.activeScrollId)) {
       this.activeScrollId = null;
     }
@@ -58,7 +57,7 @@ export class InventoryModal {
     }
   }
 
-  open(preselectScrollId?: number): void {
+  open(preselectScrollId?: string): void {
     this.isOpen = true;
     if (preselectScrollId !== undefined) {
       this.activeScrollId = preselectScrollId;
@@ -266,7 +265,7 @@ export class InventoryModal {
       el.addEventListener('click', (e) => {
         if ((e.target as HTMLElement).closest('button')) return;
         if (el.dataset.eligible === '1' && this.activeScrollId !== null) {
-          const targetId = Number(el.dataset.eqItemId);
+          const targetId = el.dataset.eqItemId;
           if (targetId) {
             this.callbacks.onEnchant(this.activeScrollId, targetId);
           }
@@ -278,7 +277,7 @@ export class InventoryModal {
     this.overlay.querySelectorAll<HTMLElement>('[data-unequip-id]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.callbacks.onEquip(Number(btn.dataset.unequipId));
+        if (btn.dataset.unequipId) this.callbacks.onEquip(btn.dataset.unequipId);
       });
     });
 
@@ -286,7 +285,7 @@ export class InventoryModal {
     this.overlay.querySelectorAll<HTMLElement>('[data-equip-id]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.callbacks.onEquip(Number(btn.dataset.equipId));
+        if (btn.dataset.equipId) this.callbacks.onEquip(btn.dataset.equipId);
       });
     });
 
@@ -294,7 +293,7 @@ export class InventoryModal {
     this.overlay.querySelectorAll<HTMLElement>('[data-use-id]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.callbacks.onUseItem(Number(btn.dataset.useId));
+        if (btn.dataset.useId) this.callbacks.onUseItem(btn.dataset.useId);
       });
     });
 
@@ -302,7 +301,7 @@ export class InventoryModal {
     this.overlay.querySelectorAll<HTMLElement>('[data-select-scroll-id]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.activeScrollId = Number(btn.dataset.selectScrollId);
+        this.activeScrollId = btn.dataset.selectScrollId ?? null;
         this.render();
       });
     });
@@ -311,8 +310,8 @@ export class InventoryModal {
     this.overlay.querySelectorAll<HTMLElement>('[data-do-enchant-id]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (this.activeScrollId !== null) {
-          this.callbacks.onEnchant(this.activeScrollId, Number(btn.dataset.doEnchantId));
+        if (this.activeScrollId !== null && btn.dataset.doEnchantId) {
+          this.callbacks.onEnchant(this.activeScrollId, btn.dataset.doEnchantId);
         }
       });
     });

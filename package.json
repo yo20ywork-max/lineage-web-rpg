@@ -2,6 +2,7 @@
   "name": "lineage-web-rpg",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "workspaces": [
     "shared",
     "server",
@@ -10,14 +11,19 @@
   ],
   "scripts": {
     "dev": "concurrently -n SERVER,GAME,ADMIN -c blue,yellow,green \"npm run dev -w server\" \"npm run dev -w client-game\" \"npm run dev -w client-admin\"",
-    "build": "npm run build -w shared && npm run build -w server && npm run build -w client-game && npm run build -w client-admin",
+    "build": "npm run build -w shared && npm run build -w client-game && npm run build -w client-admin && npm run build -w server",
+    "start": "node server/dist/index.mjs",
     "typecheck": "npm run typecheck -w shared && npm run typecheck -w server && npm run typecheck -w client-game && npm run typecheck -w client-admin"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "firebase-admin": "^13.0.2",
+    "socket.io": "^4.8.1"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
+    "esbuild": "^0.25.0",
     "typescript": "^5.7.3"
-  },
-  "allowScripts": {
-    "better-sqlite3@11.10.0": true
   }
 }

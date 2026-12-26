@@ -10,17 +10,15 @@ interface Props {
 }
 
 export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
-  const [selectedId, setSelectedId] = useState<number | null>(players[0]?.id ?? null);
+  const [selectedId, setSelectedId] = useState<string | null>(players[0]?.id ?? null);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Stat editor fields
   const [editLevel, setEditLevel] = useState('');
   const [editGold, setEditGold] = useState('');
   const [editHp, setEditHp] = useState('');
   const [editMp, setEditMp] = useState('');
   const [editAlignment, setEditAlignment] = useState('');
 
-  // Grant item fields (default to Weapon Enchant Scroll for quick GM testing!)
   const [grantItemId, setGrantItemId] = useState('scr_weapon');
   const [grantQty, setGrantQty] = useState('3');
   const [grantEnchant, setGrantEnchant] = useState('0');
@@ -61,7 +59,7 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
         alignment: Number(editAlignment),
       });
       onPlayersChange(updated);
-      onNotify(`已即時更新【${selected.name}】的角色數值並同步寫入資料庫！`);
+      onNotify(`已即時更新【${selected.name}】的角色數值並同步存檔！`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '修改失敗', true);
     }
@@ -102,12 +100,12 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
     try {
       const nextBan = !selected.isBanned;
       const updated = await adminApi.banAccount(
-        selected.accountId,
+        selected.ownerId,
         nextBan,
         nextBan ? 'GM 後台手動封鎖' : undefined,
       );
       onPlayersChange(updated);
-      onNotify(`帳號 ${selected.username} 已${nextBan ? '封鎖' : '解除封鎖'}。`);
+      onNotify(`帳號 ${selected.email || selected.displayName} 已${nextBan ? '封鎖' : '解除封鎖'}。`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '操作失敗', true);
     }
@@ -175,7 +173,7 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
                     </td>
                     <td className="px-4 py-3">
                       <div className="font-bold text-slate-900">{p.name}</div>
-                      <div className="text-xs text-slate-500">@{p.username}</div>
+                      <div className="text-xs text-slate-500">{p.email || p.displayName}</div>
                     </td>
                     <td className="px-4 py-3">
                       <span className="font-medium text-slate-800">{CLASSES[p.classType].name}</span>
@@ -208,7 +206,6 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
           </div>
         ) : (
           <>
-            {/* Player Header & Kick/Ban */}
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -219,7 +216,7 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
                     </span>
                   </div>
                   <p className="mt-0.5 text-xs text-slate-500">
-                    帳號：{selected.username} ｜ 座標 ({selected.x}, {selected.y}) ｜ HP {selected.hp}/{selected.maxHp} ｜ MP{' '}
+                    帳號：{selected.email || selected.displayName} ｜ 座標 ({selected.x}, {selected.y}) ｜ HP {selected.hp}/{selected.maxHp} ｜ MP{' '}
                     {selected.mp}/{selected.maxMp}
                   </p>
                 </div>
@@ -248,7 +245,6 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
                 </div>
               </div>
 
-              {/* Equipped & Inventory preview */}
               <div className="mt-4 border-t border-slate-100 pt-3">
                 <div className="mb-2 text-xs font-semibold text-slate-500">
                   裝備欄與背包內容 ({selected.inventory.length} 項)
@@ -276,14 +272,12 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
               </div>
             </div>
 
-            {/* Grant Item / Enchant Scroll Form */}
             <form onSubmit={handleGrantItem} className="rounded-xl border border-indigo-200 bg-white p-5 shadow-sm">
               <div className="mb-3 flex items-center gap-2">
                 <Gift className="h-5 w-5 text-indigo-600" />
-                <h4 className="text-sm font-bold text-slate-900">即時發送道具 / 武防卷（Socket 立即到帳）</h4>
+                <h4 className="text-sm font-bold text-slate-900">即時發送道具 / 武防卷（立即送達玩家背包）</h4>
               </div>
 
-              {/* Quick select pills */}
               <div className="mb-3 flex flex-wrap gap-1.5">
                 {[
                   { id: 'scr_weapon', label: '武卷' },
@@ -356,11 +350,10 @@ export function PlayersPanel({ players, onPlayersChange, onNotify }: Props) {
               </div>
             </form>
 
-            {/* Modify Player Stats Form */}
             <form onSubmit={handleModifyStats} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="mb-3 flex items-center gap-2">
                 <Sliders className="h-5 w-5 text-slate-700" />
-                <h4 className="text-sm font-bold text-slate-900">即時修改玩家數值（同步記憶體與 SQLite）</h4>
+                <h4 className="text-sm font-bold text-slate-900">即時修改玩家數值（線上立即生效）</h4>
               </div>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <div>

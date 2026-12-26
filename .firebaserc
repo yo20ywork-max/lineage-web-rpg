@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "qualified-might-rc70r",
+    "production": "qualified-might-rc70r"
+  }
+}

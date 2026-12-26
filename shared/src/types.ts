@@ -21,7 +21,7 @@ export interface ItemTemplate {
   def?: number;
   maxHpBonus?: number;
   maxMpBonus?: number;
-  safeEnchant?: number; // weapon: 6, armor/helmet/shield: 4
+  safeEnchant?: number;
   healHp?: number;
   hasteDurationMs?: number;
   price: number;
@@ -34,8 +34,8 @@ export interface ItemTemplate {
 }
 
 export interface InventoryItem {
-  id: number;
-  characterId: number;
+  id: string;
+  characterId: string;
   itemTemplateId: string;
   quantity: number;
   enchantLevel: number;
@@ -76,16 +76,16 @@ export interface ClassDef {
   defPerLevel: number;
   attackRange: number;
   attackSpeedMs: number;
-  moveSpeed: number; // tiles per second
+  moveSpeed: number;
   skills: [string, string];
   starterWeaponId: string;
   starterArmorId: string;
 }
 
 export interface HotbarSlot {
-  slot: number; // 1..8 (F1..F8)
+  slot: number;
   kind: 'item' | 'skill';
-  refId: string; // itemTemplateId or skillId
+  refId: string;
 }
 
 export interface ActiveBuffs {
@@ -97,7 +97,7 @@ export interface ActiveBuffs {
 }
 
 export interface PlayerPublicState {
-  id: number;
+  id: string;
   name: string;
   classType: ClassType;
   level: number;
@@ -108,7 +108,7 @@ export interface PlayerPublicState {
   alignment: number;
   x: number;
   y: number;
-  facing: number; // 1 right, -1 left
+  facing: number;
   isMoving: boolean;
   isAttacking: boolean;
   isDead: boolean;
@@ -118,7 +118,7 @@ export interface PlayerPublicState {
 }
 
 export interface PlayerPrivateState extends PlayerPublicState {
-  accountId: number;
+  ownerId: string;
   exp: number;
   expToNext: number;
   gold: number;
@@ -129,7 +129,7 @@ export interface PlayerPrivateState extends PlayerPublicState {
   autoPotionEnabled: boolean;
   autoPotionThreshold: number;
   hotbar: HotbarSlot[];
-  skillCooldowns: Record<string, number>; // skillId -> readyAtTimestamp
+  skillCooldowns: Record<string, number>;
 }
 
 export type MonsterKind = 'slime' | 'orc' | 'skeleton' | 'death_knight';
@@ -153,7 +153,7 @@ export interface MonsterTemplate {
   isBoss: boolean;
   drops: Array<{
     itemTemplateId: string;
-    chance: number; // 0..1
+    chance: number;
     minQty?: number;
     maxQty?: number;
   }>;
@@ -172,7 +172,7 @@ export interface MonsterState {
   isBoss: boolean;
   isDead: boolean;
   stunUntil: number;
-  targetPlayerId: number | null;
+  targetPlayerId: string | null;
 }
 
 export interface NpcDef {
@@ -216,9 +216,9 @@ export type VfxType =
 export interface CombatEvent {
   id: string;
   attackerType?: 'player' | 'monster' | 'system';
-  attackerId?: string | number;
+  attackerId?: string;
   targetType: 'player' | 'monster' | 'point';
-  targetId?: string | number;
+  targetId?: string;
   fromX?: number;
   fromY?: number;
   x: number;
@@ -252,22 +252,58 @@ export interface AnnouncementEvent {
 export interface ServerConfig {
   expRate: number;
   dropRate: number;
-  enchantBaseSuccessRate: number; // percentage e.g. 33
+  enchantBaseSuccessRate: number;
 }
 
 export interface EventLogEntry {
-  id: number;
+  id: string;
   category: 'login' | 'enchant' | 'boss' | 'pvp' | 'gm' | 'loot' | 'system';
   message: string;
   metadata?: Record<string, unknown>;
   createdAt: string;
 }
 
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: 'player' | 'gm';
+  isBanned: boolean;
+  banReason: string | null;
+  createdAt: string;
+  lastLoginAt: string;
+}
+
+export interface CharacterDoc {
+  id: string;
+  ownerId: string;
+  ownerEmail: string;
+  name: string;
+  classType: ClassType;
+  level: number;
+  exp: number;
+  hp: number;
+  maxHp: number;
+  mp: number;
+  maxMp: number;
+  gold: number;
+  alignment: number;
+  posX: number;
+  posY: number;
+  autoPotionEnabled: boolean;
+  autoPotionThreshold: number;
+  hotbar: HotbarSlot[];
+  inventory: InventoryItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AdminPlayerSummary {
-  id: number;
-  accountId: number;
-  username: string;
-  accountRole: string;
+  id: string;
+  ownerId: string;
+  email: string;
+  displayName: string;
+  accountRole: 'player' | 'gm';
   isBanned: boolean;
   banReason: string | null;
   name: string;

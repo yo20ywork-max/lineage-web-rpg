@@ -1,18 +1,22 @@
 import type { ServerConfig } from '@lineage/shared';
-import { getServerConfigDb, setServerConfigDb } from '../db/repositories.js';
+import { getServerConfigDoc, setServerConfigDoc } from '../db/firestoreRepo.js';
 
 export class ConfigManager {
-  private current: ServerConfig;
+  private current: ServerConfig = {
+    expRate: 1.0,
+    dropRate: 1.0,
+    enchantBaseSuccessRate: 33,
+  };
 
-  constructor() {
-    this.current = getServerConfigDb();
+  async init(): Promise<void> {
+    this.current = await getServerConfigDoc();
   }
 
   get(): ServerConfig {
     return { ...this.current };
   }
 
-  update(next: Partial<ServerConfig>): ServerConfig {
+  async update(next: Partial<ServerConfig>): Promise<ServerConfig> {
     const merged: ServerConfig = {
       expRate: this.clampNumber(next.expRate ?? this.current.expRate, 0.1, 50),
       dropRate: this.clampNumber(next.dropRate ?? this.current.dropRate, 0.1, 20),
@@ -23,7 +27,7 @@ export class ConfigManager {
       ),
     };
     this.current = merged;
-    setServerConfigDb(merged);
+    await setServerConfigDoc(merged);
     return { ...this.current };
   }
 

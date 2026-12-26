@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
+import { doc, onSnapshot, type Unsubscribe } from 'firebase/firestore';
 import type {
   AdminDashboardMetrics,
   AdminPlayerSummary,
   EventLogEntry,
   ServerConfig,
+  UserProfile,
 } from '@lineage/shared';
 import {
   ExternalLink,
@@ -18,15 +20,25 @@ import { ConfigPanel } from './components/ConfigPanel';
 import { DashboardPanel } from './components/DashboardPanel';
 import { OperationsPanel } from './components/OperationsPanel';
 import { PlayersPanel } from './components/PlayersPanel';
+import {
+  auth,
+  db,
+  getStandaloneUrl,
+  handleFirestoreError,
+  isEmbeddedPreview,
+  onAuthStateChanged,
+  OperationType,
+  signInWithGoogle,
+} from './firebase';
 import { adminApi } from './services/adminApi';
 
 type NavTab = 'dashboard' | 'players' | 'config' | 'operations';
 
 export function App() {
-  const [authed, setAuthed] = useState(Boolean(adminApi.token));
-  const [username, setUsername] = useState('gm');
-  const [password, setPassword] = useState('gm1234');
+  const [gmUser, setGmUser] = useState<UserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [loginErr, setLoginErr] = useState<string | null>(null);
+  const [showBrowserLink, setShowBrowserLink] = useState(isEmbeddedPreview());
 
   const [tab, setTab] = useState<NavTab>('dashboard');
   const [metrics, setMetrics] = useState<AdminDashboardMetrics | null>(null);
@@ -47,10 +59,63 @@ export function App() {
   };
 
   useEffect(() => {
-    if (!authed) return;
+    let profileUnsub: Unsubscribe | null = null;
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      profileUnsub?.();
+      profileUnsub = null;
+
+      if (!fbUser) {
+        setGmUser(null);
+        setAuthLoading(false);
+        return;
+      }
+
+      setAuthLoading(true);
+      setLoginErr(null);
+      try {
+        const verified = await adminApi.verifyGm();
+        setGmUser(verified);
+
+        // Attach scoped Firestore realtime listener for the signed-in GM profile
+        profileUnsub = onSnapshot(
+          doc(db, 'users', fbUser.uid),
+          (snap) => {
+            if (snap.exists()) {
+              const data = snap.data() as UserProfile;
+              if (data.role === 'gm' && !data.isBanned) {
+                setGmUser(data);
+              }
+            }
+          },
+          (err) => {
+            try {
+              handleFirestoreError(err, OperationType.GET, `users/${fbUser.uid}`);
+            } catch {
+              // Logged in structured FirestoreErrorInfo JSON format
+            }
+          },
+        );
+      } catch (err) {
+        setGmUser(null);
+        setLoginErr(err instanceof Error ? err.message : '此 Google 帳號不具 GM 管理員權限。');
+      } finally {
+        setAuthLoading(false);
+      }
+    });
+
+    return () => {
+      profileUnsub?.();
+      unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!gmUser) return;
 
     let cancelled = false;
-    const loadInitial = async () => {
+    let activeSocket: Awaited<ReturnType<typeof adminApi.connectSocket>> | null = null;
+
+    const startLive = async () => {
       try {
         const [dash, plist] = await Promise.all([adminApi.getDashboard(), adminApi.getPlayers()]);
         if (cancelled) return;
@@ -58,23 +123,27 @@ export function App() {
         setLogs(dash.recentLogs);
         setConfig(dash.config);
         setPlayers(plist);
-      } catch {
+
+        const socket = await adminApi.connectSocket();
+        if (cancelled) {
+          socket.disconnect();
+          return;
+        }
+        activeSocket = socket;
+        socket.on('admin:metrics', (m) => {
+          setMetrics(m);
+          setConfig(m.config);
+        });
+        socket.on('admin:eventLog', (entry) => {
+          setLogs((prev) => [entry, ...prev.filter((l) => l.id !== entry.id)].slice(0, 80));
+        });
+      } catch (err) {
         if (!cancelled) {
-          adminApi.logout();
-          setAuthed(false);
+          notify(err instanceof Error ? err.message : '即時連線失敗', true);
         }
       }
     };
-    void loadInitial();
-
-    const socket = adminApi.connectSocket();
-    socket.on('admin:metrics', (m) => {
-      setMetrics(m);
-      setConfig(m.config);
-    });
-    socket.on('admin:eventLog', (entry) => {
-      setLogs((prev) => [entry, ...prev.filter((l) => l.id !== entry.id)].slice(0, 80));
-    });
+    void startLive();
 
     const playerPoll = window.setInterval(() => {
       adminApi
@@ -83,33 +152,42 @@ export function App() {
           if (!cancelled) setPlayers(list);
         })
         .catch(() => {});
-    }, 4000);
+    }, 5000);
 
     return () => {
       cancelled = true;
       window.clearInterval(playerPoll);
-      socket.disconnect();
+      activeSocket?.disconnect();
     };
-  }, [authed]);
+  }, [gmUser?.uid]);
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGoogleSignIn = async () => {
     setLoginErr(null);
     try {
-      await adminApi.login(username.trim(), password);
-      setAuthed(true);
-    } catch (err) {
-      setLoginErr(err instanceof Error ? err.message : '登入失敗');
+      await signInWithGoogle();
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/unauthorized-domain'
+      ) {
+        setShowBrowserLink(true);
+      }
+      setLoginErr(err instanceof Error ? err.message : 'Google 登入失敗，請重試。');
     }
   };
 
-  const handleLogout = () => {
-    adminApi.logout();
-    setAuthed(false);
+  const handleLogout = async () => {
+    await adminApi.logout();
+    setGmUser(null);
     setMetrics(null);
   };
 
-  if (!authed) {
+  const gameHref = typeof window !== 'undefined' && window.location.port === '5174' ? 'http://localhost:5173' : '/';
+
+  if (!gmUser) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-100 p-4">
         <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-lg">
@@ -119,7 +197,7 @@ export function App() {
             </div>
             <div>
               <h1 className="text-xl font-bold text-slate-900">亞丁紀元 GM 管理後台</h1>
-              <p className="text-xs text-slate-500">即時監控、線上干預與熱更新控制台</p>
+              <p className="text-xs text-slate-500">即時監控、線上玩家干預與全服活動控制台</p>
             </div>
           </div>
 
@@ -129,38 +207,34 @@ export function App() {
             </div>
           )}
 
-          <form onSubmit={handleLogin} className="space-y-4">
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600">GM 管理員帳號</label>
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
-                required
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600">密碼</label>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
-                required
-              />
-            </div>
-            <button
-              type="submit"
-              className="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
-            >
-              登入 GM 控制台
-            </button>
-          </form>
+          <button
+            type="button"
+            onClick={handleGoogleSignIn}
+            disabled={authLoading}
+            className="w-full rounded-lg bg-indigo-600 py-3 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+          >
+            {authLoading ? '正在驗證管理員身分...' : '使用 Google 帳號登入 GM 控制台'}
+          </button>
 
-          <div className="mt-5 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-            預設管理員帳號：<code className="font-bold text-slate-900">gm</code> ／ 密碼：
-            <code className="font-bold text-slate-900">gm1234</code>
+          {showBrowserLink && (
+            <div className="mt-3 text-center">
+              <a
+                href={getStandaloneUrl()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline"
+              >
+                Open in Browser to Sign In
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            </div>
+          )}
+
+          <div className="mt-5 flex items-center justify-between rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+            <span>請使用具 GM 權限的 Google 帳號登入</span>
+            <a href={gameHref} className="font-semibold text-indigo-600 hover:underline">
+              返回遊戲大廳
+            </a>
           </div>
         </div>
       </div>
@@ -176,7 +250,6 @@ export function App() {
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
-      {/* Light Clean Sidebar */}
       <aside className="flex w-64 shrink-0 flex-col border-r border-slate-200 bg-white">
         <div className="flex items-center gap-2.5 border-b border-slate-200 px-5 py-4">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 text-white">
@@ -184,7 +257,7 @@ export function App() {
           </div>
           <div>
             <div className="text-sm font-bold text-slate-900">亞丁紀元 GM 後台</div>
-            <div className="text-[11px] font-medium text-emerald-600">● Live Hot-Reload</div>
+            <div className="text-[11px] font-medium text-emerald-600">● 即時連線控制中</div>
           </div>
         </div>
 
@@ -210,13 +283,16 @@ export function App() {
         </nav>
 
         <div className="space-y-2 border-t border-slate-200 p-3">
+          <div className="truncate px-2 text-[11px] text-slate-500">
+            GM：{gmUser.displayName} ({gmUser.email})
+          </div>
           <a
-            href="http://localhost:5173"
+            href={gameHref}
             target="_blank"
             rel="noreferrer"
             className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
           >
-            開啟遊戲前端 (5173)
+            開啟亞丁紀元遊戲端
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
           <button
@@ -229,7 +305,6 @@ export function App() {
         </div>
       </aside>
 
-      {/* Main Content */}
       <main className="flex-1 overflow-y-auto p-6 lg:p-8">
         <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -237,7 +312,7 @@ export function App() {
               {navItems.find((n) => n.id === tab)?.label}
             </h2>
             <p className="mt-0.5 text-sm text-slate-500">
-              所有變更皆即時同步至遊戲核心記憶體與 SQLite 資料庫，無需重啟伺服器
+              所有變更皆即時套用至亞丁世界並自動存檔，無需重啟伺服器
             </p>
           </div>
           {metrics && (

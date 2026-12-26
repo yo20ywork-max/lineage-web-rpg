@@ -13,6 +13,7 @@ import {
   type NpcDef,
   type PlayerPrivateState,
   type ServerConfig,
+  type UserProfile,
 } from '@lineage/shared';
 import { GameRenderer } from './engine/GameRenderer.js';
 import { getSvgIcon } from './engine/ItemIcons.js';
@@ -25,6 +26,7 @@ const appRoot = document.getElementById('app')!;
 const client = new GameClient();
 
 let renderer: GameRenderer | null = null;
+let activeLoginScreen: LoginScreen | null = null;
 let selfState: PlayerPrivateState | null = null;
 let inventory: InventoryItem[] = [];
 let groundItems: GroundItemState[] = [];
@@ -43,14 +45,16 @@ function showLoginScreen(errorMessage?: string): void {
     clearInterval(hudTickInterval);
     hudTickInterval = null;
   }
-  const login = new LoginScreen(appRoot, client, (characterId) => {
-    enterGameWorld(characterId);
+  activeLoginScreen?.destroy();
+  activeLoginScreen = new LoginScreen(appRoot, client, (characterId, userProfile) => {
+    enterGameWorld(characterId, userProfile);
   });
-  void login.init(errorMessage);
+  activeLoginScreen.init(errorMessage);
 }
 
-function enterGameWorld(characterId: number): void {
+function enterGameWorld(characterId: string, userProfile: UserProfile): void {
   const socket = client.connectSocket();
+  const adminHref = window.location.port === '5173' ? 'http://localhost:5174/admin/' : '/admin/';
 
   // Build Game Viewport & Classic Dark Medieval HUD DOM
   appRoot.innerHTML = `
@@ -83,6 +87,7 @@ function enterGameWorld(characterId: number): void {
         <div class="quick-menu-row">
           <button class="medieval-btn primary" id="btn-open-inv">🎒 背包 / 衝裝 (I)</button>
           <button class="medieval-btn" id="btn-pickup-near">✨ 拾取附近 (G)</button>
+          ${userProfile.role === 'gm' ? `<a href="${adminHref}" target="_blank" rel="noopener noreferrer" class="medieval-btn" style="text-decoration:none;color:#fde047;">🛡️ GM 後台</a>` : ''}
           <button class="medieval-btn" id="btn-switch-char">切換角色</button>
         </div>
       </div>
@@ -482,15 +487,23 @@ function enterGameWorld(characterId: number): void {
   }, 500);
 
   // Socket Event Listeners
-  socket.on('connect', () => {
-    socket.emit('auth:join', { token: client.token ?? '', characterId }, (res) => {
-      if (!res?.ok) {
-        window.removeEventListener('resize', onResize);
-        window.removeEventListener('keydown', onKeyDown);
-        socket.disconnect();
-        showLoginScreen(res?.error || '無法進入世界');
-      }
-    });
+  socket.on('connect', async () => {
+    try {
+      const idToken = await client.getIdToken();
+      socket.emit('auth:join', { idToken, characterId }, (res) => {
+        if (!res?.ok) {
+          window.removeEventListener('resize', onResize);
+          window.removeEventListener('keydown', onKeyDown);
+          socket.disconnect();
+          showLoginScreen(res?.error || '無法進入世界');
+        }
+      });
+    } catch {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('keydown', onKeyDown);
+      socket.disconnect();
+      showLoginScreen('登入憑證已過期，請重新使用 Google 帳號登入。');
+    }
   });
 
   socket.on('world:init', (payload) => {

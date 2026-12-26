@@ -48,8 +48,8 @@ export function ConfigPanel({ config, onConfigUpdated, onNotify }: Props) {
           <Zap className="h-5 w-5" />
         </span>
         <div>
-          <h3 className="text-base font-bold text-slate-900">全服數值熱調整（Hot-Reload Config）</h3>
-          <p className="text-xs text-slate-500">修改後立即寫入 SQLite 並套用至下一次打怪與衝裝判定，免重啟伺服器</p>
+          <h3 className="text-base font-bold text-slate-900">全服數值熱調整</h3>
+          <p className="text-xs text-slate-500">修改後立即套用至下一次打怪與衝裝判定並持久保存，免重啟伺服器</p>
         </div>
       </div>
 

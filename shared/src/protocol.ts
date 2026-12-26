@@ -44,16 +44,16 @@ export interface GmItemReceivedPayload {
 }
 
 export interface ClientToServerEvents {
-  'auth:join': (payload: { token: string; characterId: number }, cb?: (res: { ok: boolean; error?: string }) => void) => void;
+  'auth:join': (payload: { idToken: string; characterId: string }, cb?: (res: { ok: boolean; error?: string }) => void) => void;
   'player:move': (payload: { targetX: number; targetY: number }) => void;
-  'player:attack': (payload: { targetType: 'monster' | 'player'; targetId: string | number }) => void;
-  'player:skill': (payload: { skillId: string; targetType?: 'monster' | 'player'; targetId?: string | number; targetX?: number; targetY?: number }) => void;
-  'player:useItem': (payload: { inventoryItemId?: number; itemTemplateId?: string }) => void;
-  'player:equip': (payload: { inventoryItemId: number }) => void;
-  'player:enchant': (payload: { scrollItemId: number; targetItemId: number }) => void;
+  'player:attack': (payload: { targetType: 'monster' | 'player'; targetId: string }) => void;
+  'player:skill': (payload: { skillId: string; targetType?: 'monster' | 'player'; targetId?: string; targetX?: number; targetY?: number }) => void;
+  'player:useItem': (payload: { inventoryItemId?: string; itemTemplateId?: string }) => void;
+  'player:equip': (payload: { inventoryItemId: string }) => void;
+  'player:enchant': (payload: { scrollItemId: string; targetItemId: string }) => void;
   'player:pickup': (payload: { groundItemId: string }) => void;
   'player:shopBuy': (payload: { npcId: string; itemTemplateId: string; quantity: number }) => void;
-  'player:shopSell': (payload: { npcId: string; inventoryItemId: number; quantity: number }) => void;
+  'player:shopSell': (payload: { npcId: string; inventoryItemId: string; quantity: number }) => void;
   'player:setAutoPotion': (payload: { enabled: boolean; threshold: number }) => void;
   'player:setHotbar': (payload: { hotbar: HotbarSlot[] }) => void;
   'player:togglePvp': (payload: { enabled: boolean }) => void;

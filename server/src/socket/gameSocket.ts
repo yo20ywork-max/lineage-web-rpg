@@ -1,7 +1,7 @@
 import type { Server } from 'socket.io';
 import type { ClientToServerEvents, ServerToClientEvents } from '@lineage/shared';
-import { verifyToken } from '../auth/token.js';
-import { findAccountById } from '../db/repositories.js';
+import { getUserProfile } from '../db/firestoreRepo.js';
+import { adminAuth } from '../firebase.js';
 import type { GameWorld } from '../game/GameWorld.js';
 
 export function attachGameSocket(
@@ -9,19 +9,19 @@ export function attachGameSocket(
   world: GameWorld,
 ): void {
   io.on('connection', (socket) => {
-    socket.on('auth:join', (payload, cb) => {
-      const verified = verifyToken(payload?.token);
-      if (!verified) {
-        cb?.({ ok: false, error: '登入憑證無效，請重新登入。' });
-        return;
+    socket.on('auth:join', async (payload, cb) => {
+      try {
+        const decoded = await adminAuth.verifyIdToken(String(payload?.idToken ?? ''));
+        const profile = await getUserProfile(decoded.uid);
+        if (!profile || profile.isBanned) {
+          cb?.({ ok: false, error: `帳號無法使用或已被封鎖：${profile?.banReason || '違反遊戲規章'}` });
+          return;
+        }
+        const res = await world.joinPlayer(socket, decoded.uid, String(payload.characterId));
+        cb?.(res);
+      } catch {
+        cb?.({ ok: false, error: '登入憑證無效，請重新使用 Google 帳號登入。' });
       }
-      const acc = findAccountById(verified.accountId);
-      if (!acc || acc.is_banned === 1) {
-        cb?.({ ok: false, error: `帳號已被封鎖：${acc?.ban_reason || '違反遊戲規章'}` });
-        return;
-      }
-      const res = world.joinPlayer(socket, acc.id, Number(payload.characterId));
-      cb?.(res);
     });
 
     socket.on('player:move', (payload) => {
@@ -33,7 +33,7 @@ export function attachGameSocket(
     socket.on('player:attack', (payload) => {
       const p = world.getPlayerBySocket(socket.id);
       if (!p) return;
-      world.handleAttackTarget(p, payload.targetType, payload.targetId);
+      world.handleAttackTarget(p, payload.targetType, String(payload.targetId));
     });
 
     socket.on('player:skill', (payload) => {
@@ -51,13 +51,13 @@ export function attachGameSocket(
     socket.on('player:equip', (payload) => {
       const p = world.getPlayerBySocket(socket.id);
       if (!p) return;
-      world.handleEquipItem(p, Number(payload.inventoryItemId));
+      world.handleEquipItem(p, String(payload.inventoryItemId));
     });
 
     socket.on('player:enchant', (payload) => {
       const p = world.getPlayerBySocket(socket.id);
       if (!p) return;
-      world.handleEnchantItem(p, Number(payload.scrollItemId), Number(payload.targetItemId));
+      world.handleEnchantItem(p, String(payload.scrollItemId), String(payload.targetItemId));
     });
 
     socket.on('player:pickup', (payload) => {
@@ -75,7 +75,7 @@ export function attachGameSocket(
     socket.on('player:shopSell', (payload) => {
       const p = world.getPlayerBySocket(socket.id);
       if (!p) return;
-      world.handleShopSell(p, String(payload.npcId), Number(payload.inventoryItemId), Number(payload.quantity ?? 1));
+      world.handleShopSell(p, String(payload.npcId), String(payload.inventoryItemId), Number(payload.quantity ?? 1));
     });
 
     socket.on('player:setAutoPotion', (payload) => {

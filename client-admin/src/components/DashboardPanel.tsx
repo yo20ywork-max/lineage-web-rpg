@@ -49,7 +49,7 @@ export function DashboardPanel({ metrics, logs }: Props) {
           </div>
           <div className="mt-2 flex items-center gap-1.5 text-xs font-medium text-emerald-600">
             <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            Socket.IO 即時同步中
+            全服即時連線同步中
           </div>
         </div>
 
@@ -63,7 +63,7 @@ export function DashboardPanel({ metrics, logs }: Props) {
           <div className="mt-3 text-3xl font-bold text-slate-900">
             {metrics.totalGoldInCirculation.toLocaleString()}
           </div>
-          <div className="mt-2 text-xs text-slate-500">SQLite 真實即時彙總（{metrics.totalAccounts} 組帳號）</div>
+          <div className="mt-2 text-xs text-slate-500">亞丁經濟即時彙總（{metrics.totalAccounts} 位冒險者）</div>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">

@@ -42,20 +42,16 @@ import {
   type VfxType,
 } from '@lineage/shared';
 import {
-  addItemToInventoryDb,
-  consumeInventoryItemDb,
-  deleteInventoryItemDb,
+  addItemToInventoryArray,
+  consumeItemFromInventoryArray,
   findCharacterById,
-  getCharacterInventory,
-  getDatabaseMetrics,
-  getRecentEventLogsDb,
-  insertEventLogDb,
-  listAllCharactersWithAccount,
-  saveCharacterState,
-  setAccountBan,
-  updateInventoryItemEnchantDb,
-  updateInventoryItemEquipDb,
-} from '../db/repositories.js';
+  getRecentEventLogsDoc,
+  insertEventLogDoc,
+  listAllCharacters,
+  listAllUsers,
+  saveCharacterDoc,
+  setUserBan,
+} from '../db/firestoreRepo.js';
 import { ConfigManager } from './ConfigManager.js';
 import { findNearestWalkable, findPath, type GridPoint } from './Pathfinding.js';
 
@@ -63,8 +59,9 @@ export type GameSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
 
 interface RuntimePlayer {
   socket: GameSocket;
-  id: number;
-  accountId: number;
+  id: string;
+  ownerId: string;
+  ownerEmail: string;
   name: string;
   classType: ClassType;
   level: number;
@@ -92,13 +89,14 @@ interface RuntimePlayer {
   weaponEnchant: number;
   path: GridPoint[];
   targetType: 'monster' | 'player' | null;
-  targetId: string | number | null;
+  targetId: string | null;
   lastAttackTime: number;
   lastAttackAnimUntil: number;
   lastPotionTime: number;
   lastRegenTime: number;
   skillCooldowns: Record<string, number>;
   buffs: ActiveBuffs;
+  dirty: boolean;
 }
 
 interface RuntimeMonster {
@@ -118,8 +116,8 @@ interface RuntimeMonster {
   isBoss: boolean;
   isDead: boolean;
   respawnAt: number;
-  isDynamicSpawn: boolean; // GM spawned bosses don't endlessly respawn
-  targetPlayerId: number | null;
+  isDynamicSpawn: boolean;
+  targetPlayerId: string | null;
   lastAttackTime: number;
   nextWanderTime: number;
   wanderTarget: GridPoint | null;
@@ -131,8 +129,8 @@ export class GameWorld {
   private adminNs: Namespace<Record<string, never>, AdminServerToClientEvents>;
   public configManager: ConfigManager;
 
-  private players = new Map<number, RuntimePlayer>();
-  private socketToCharId = new Map<string, number>();
+  private players = new Map<string, RuntimePlayer>();
+  private socketToCharId = new Map<string, string>();
   private monsters = new Map<string, RuntimeMonster>();
   private groundItems = new Map<string, GroundItemState>();
 
@@ -151,6 +149,14 @@ export class GameWorld {
     this.adminNs = adminNs;
     this.configManager = configManager;
     this.initMonsters();
+  }
+
+  async init(): Promise<void> {
+    await this.configManager.init();
+    const existingLogs = await getRecentEventLogsDoc(1);
+    if (existingLogs.length === 0) {
+      await insertEventLogDoc('system', '亞丁世界雲端伺服器初始化完成，冒險正式展開。');
+    }
   }
 
   private initMonsters(): void {
@@ -186,78 +192,76 @@ export class GameWorld {
 
   start(): void {
     this.tickTimer = setInterval(() => this.tick(), WORLD_TICK_MS);
-    // Periodic auto-save every 5 seconds
-    this.saveTimer = setInterval(() => this.saveAllPlayers(), 5000);
-    // Push live metrics to GM dashboard every 2 seconds
+    this.saveTimer = setInterval(() => {
+      void this.saveDirtyPlayers();
+    }, 5000);
     this.adminMetricsTimer = setInterval(() => {
       if (this.adminNs.sockets.size > 0) {
-        this.adminNs.emit('admin:metrics', this.getAdminDashboardMetrics());
+        void this.pushAdminMetrics();
       }
-    }, 2000);
+    }, 3000);
   }
 
   stop(): void {
     if (this.tickTimer) clearInterval(this.tickTimer);
     if (this.saveTimer) clearInterval(this.saveTimer);
     if (this.adminMetricsTimer) clearInterval(this.adminMetricsTimer);
-    this.saveAllPlayers();
+    void this.saveDirtyPlayers(true);
   }
 
   // ==================== Player Lifecycle ====================
 
-  joinPlayer(socket: GameSocket, accountId: number, characterId: number): { ok: boolean; error?: string } {
-    const row = findCharacterById(characterId);
-    if (!row || row.account_id !== accountId) {
+  async joinPlayer(
+    socket: GameSocket,
+    ownerId: string,
+    characterId: string,
+  ): Promise<{ ok: boolean; error?: string }> {
+    const doc = await findCharacterById(characterId);
+    if (!doc || doc.ownerId !== ownerId) {
       return { ok: false, error: '找不到該角色或無權限登入。' };
     }
 
-    // Kick any existing active session for this character
     const existing = this.players.get(characterId);
     if (existing) {
-      this.persistPlayer(existing);
+      await this.persistPlayer(existing);
       existing.socket.emit('system:kicked', { reason: '您的帳號已在其他裝置登入。' });
       existing.socket.disconnect(true);
       this.socketToCharId.delete(existing.socket.id);
       this.players.delete(characterId);
     }
 
-    const inventory = getCharacterInventory(row.id);
-    let hotbar: HotbarSlot[];
-    try {
-      const parsed = JSON.parse(row.hotbar_json) as HotbarSlot[];
-      hotbar = Array.isArray(parsed) && parsed.length > 0 ? parsed : getDefaultHotbar(row.class_type);
-    } catch {
-      hotbar = getDefaultHotbar(row.class_type);
-    }
+    const hotbar =
+      Array.isArray(doc.hotbar) && doc.hotbar.length > 0 ? doc.hotbar : getDefaultHotbar(doc.classType);
 
     const player: RuntimePlayer = {
       socket,
-      id: row.id,
-      accountId: row.account_id,
-      name: row.name,
-      classType: row.class_type,
-      level: row.level,
-      exp: row.exp,
-      hp: Math.max(1, row.hp),
-      maxHp: row.max_hp,
-      mp: Math.max(0, row.mp),
-      maxMp: row.max_mp,
+      id: doc.id,
+      ownerId: doc.ownerId,
+      ownerEmail: doc.ownerEmail,
+      name: doc.name,
+      classType: doc.classType,
+      level: doc.level,
+      exp: doc.exp,
+      hp: Math.max(1, doc.hp),
+      maxHp: doc.maxHp,
+      mp: Math.max(0, doc.mp),
+      maxMp: doc.maxMp,
       atk: 10,
       def: 5,
-      attackRange: CLASSES[row.class_type].attackRange,
-      attackSpeedMs: CLASSES[row.class_type].attackSpeedMs,
-      moveSpeed: CLASSES[row.class_type].moveSpeed,
-      gold: row.gold,
-      alignment: row.alignment,
-      x: isWalkable(row.pos_x, row.pos_y) ? row.pos_x : SAFE_ZONE.spawnX,
-      y: isWalkable(row.pos_x, row.pos_y) ? row.pos_y : SAFE_ZONE.spawnY,
+      attackRange: CLASSES[doc.classType].attackRange,
+      attackSpeedMs: CLASSES[doc.classType].attackSpeedMs,
+      moveSpeed: CLASSES[doc.classType].moveSpeed,
+      gold: doc.gold,
+      alignment: doc.alignment,
+      x: isWalkable(doc.posX, doc.posY) ? doc.posX : SAFE_ZONE.spawnX,
+      y: isWalkable(doc.posX, doc.posY) ? doc.posY : SAFE_ZONE.spawnY,
       facing: 1,
-      isDead: row.hp <= 0,
+      isDead: doc.hp <= 0,
       pvpEnabled: false,
-      autoPotionEnabled: row.auto_potion_enabled === 1,
-      autoPotionThreshold: row.auto_potion_threshold,
+      autoPotionEnabled: doc.autoPotionEnabled,
+      autoPotionThreshold: doc.autoPotionThreshold,
       hotbar,
-      inventory,
+      inventory: Array.isArray(doc.inventory) ? doc.inventory : [],
       weaponEnchant: 0,
       path: [],
       targetType: null,
@@ -274,6 +278,7 @@ export class GameWorld {
         stunUntil: 0,
         purpleUntil: 0,
       },
+      dirty: false,
     };
 
     this.recalcDerivedStats(player);
@@ -290,33 +295,36 @@ export class GameWorld {
       config: this.configManager.get(),
     });
 
-    this.broadcastChat('system', `冒險者【${player.name}】(${CLASSES[player.classType].name} Lv.${player.level}) 降臨亞丁大陸！`);
-    this.logEvent('login', `玩家 ${player.name} (Lv.${player.level} ${CLASSES[player.classType].name}) 進入遊戲`, {
+    this.broadcastChat(
+      'system',
+      `冒險者【${player.name}】(${CLASSES[player.classType].name} Lv.${player.level}) 降臨亞丁大陸！`,
+    );
+    void this.logEvent('login', `玩家 ${player.name} (Lv.${player.level} ${CLASSES[player.classType].name}) 進入遊戲`, {
       characterId: player.id,
       classType: player.classType,
     });
-    this.pushAdminMetrics();
+    void this.pushAdminMetrics();
     return { ok: true };
   }
 
   handleDisconnect(socketId: string): void {
     const charId = this.socketToCharId.get(socketId);
-    if (charId === undefined) return;
+    if (!charId) return;
     this.socketToCharId.delete(socketId);
 
     const player = this.players.get(charId);
     if (!player) return;
 
-    this.persistPlayer(player);
+    void this.persistPlayer(player);
     this.players.delete(charId);
     this.broadcastChat('system', `冒險者【${player.name}】離開了亞丁大陸。`);
-    this.logEvent('login', `玩家 ${player.name} 已離線`, { characterId: player.id });
-    this.pushAdminMetrics();
+    void this.logEvent('login', `玩家 ${player.name} 已離線`, { characterId: player.id });
+    void this.pushAdminMetrics();
   }
 
   getPlayerBySocket(socketId: string): RuntimePlayer | undefined {
     const charId = this.socketToCharId.get(socketId);
-    if (charId === undefined) return undefined;
+    if (!charId) return undefined;
     return this.players.get(charId);
   }
 
@@ -365,28 +373,40 @@ export class GameWorld {
     player.mp = Math.min(player.mp, player.maxMp);
   }
 
-  private persistPlayer(player: RuntimePlayer): void {
-    saveCharacterState({
-      id: player.id,
-      level: player.level,
-      exp: player.exp,
-      hp: Math.round(player.hp),
-      maxHp: Math.round(player.maxHp),
-      mp: Math.round(player.mp),
-      maxMp: Math.round(player.maxMp),
-      gold: Math.round(player.gold),
-      alignment: Math.round(player.alignment),
-      x: Number(player.x.toFixed(2)),
-      y: Number(player.y.toFixed(2)),
-      autoPotionEnabled: player.autoPotionEnabled,
-      autoPotionThreshold: player.autoPotionThreshold,
-      hotbar: player.hotbar,
-    });
+  private async persistPlayer(player: RuntimePlayer): Promise<void> {
+    player.dirty = false;
+    try {
+      await saveCharacterDoc({
+        id: player.id,
+        level: player.level,
+        exp: player.exp,
+        hp: Math.round(player.hp),
+        maxHp: Math.round(player.maxHp),
+        mp: Math.round(player.mp),
+        maxMp: Math.round(player.maxMp),
+        gold: Math.round(player.gold),
+        alignment: Math.round(player.alignment),
+        posX: Number(player.x.toFixed(2)),
+        posY: Number(player.y.toFixed(2)),
+        autoPotionEnabled: player.autoPotionEnabled,
+        autoPotionThreshold: player.autoPotionThreshold,
+        hotbar: player.hotbar,
+        inventory: player.inventory,
+      });
+    } catch (err) {
+      console.error(`[GameWorld] Failed to persist character ${player.id}:`, err);
+    }
   }
 
-  private saveAllPlayers(): void {
+  private async saveDirtyPlayers(forceAll = false): Promise<void> {
+    const tasks: Promise<void>[] = [];
     for (const player of this.players.values()) {
-      this.persistPlayer(player);
+      if (forceAll || player.dirty) {
+        tasks.push(this.persistPlayer(player));
+      }
+    }
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks);
     }
   }
 
@@ -405,14 +425,14 @@ export class GameWorld {
     if (player.buffs.stunUntil > Date.now()) return;
     player.targetType = null;
     player.targetId = null;
-    const path = findPath(player.x, player.y, targetX, targetY);
-    player.path = path;
+    player.path = findPath(player.x, player.y, targetX, targetY);
+    player.dirty = true;
   }
 
-  handleAttackTarget(player: RuntimePlayer, targetType: 'monster' | 'player', targetId: string | number): void {
+  handleAttackTarget(player: RuntimePlayer, targetType: 'monster' | 'player', targetId: string): void {
     if (player.isDead) return;
     if (targetType === 'player') {
-      const targetPlayer = this.players.get(Number(targetId));
+      const targetPlayer = this.players.get(targetId);
       if (!targetPlayer || targetPlayer.id === player.id || targetPlayer.isDead) return;
       if (!player.pvpEnabled) {
         this.sendChatTo(player, 'system', '提示：請先開啟底部 HUD 的「PVP 模式」才能主動攻擊其他玩家。');
@@ -423,7 +443,7 @@ export class GameWorld {
         return;
       }
     } else {
-      const mob = this.monsters.get(String(targetId));
+      const mob = this.monsters.get(targetId);
       if (!mob || mob.isDead) return;
     }
 
@@ -433,7 +453,7 @@ export class GameWorld {
 
   handleUseSkill(
     player: RuntimePlayer,
-    payload: { skillId: string; targetType?: 'monster' | 'player'; targetId?: string | number; targetX?: number; targetY?: number },
+    payload: { skillId: string; targetType?: 'monster' | 'player'; targetId?: string; targetX?: number; targetY?: number },
   ): void {
     if (player.isDead) return;
     const now = Date.now();
@@ -449,15 +469,12 @@ export class GameWorld {
     }
 
     const readyAt = player.skillCooldowns[skill.id] ?? 0;
-    if (readyAt > now) {
-      return;
-    }
+    if (readyAt > now) return;
     if (player.mp < skill.mpCost) {
       this.sendChatTo(player, 'system', `魔力不足！施放【${skill.name}】需要 ${skill.mpCost} MP。`);
       return;
     }
 
-    // Self Buff or Heal
     if (skill.type === 'buff') {
       player.mp -= skill.mpCost;
       player.skillCooldowns[skill.id] = now + skill.cooldownMs;
@@ -486,6 +503,7 @@ export class GameWorld {
         color: '#fbbf24',
       });
       this.sendChatTo(player, 'system', `施放【${skill.name}】成功！`);
+      player.dirty = true;
       this.emitSelfStats(player);
       return;
     }
@@ -507,25 +525,24 @@ export class GameWorld {
         text: `+${healAmt}`,
         color: '#4ade80',
       });
+      player.dirty = true;
       this.emitSelfStats(player);
       return;
     }
 
-    // Resolve target for damage / aoe skills
     let targetMob: RuntimeMonster | undefined;
     let targetPlayer: RuntimePlayer | undefined;
 
     if (payload.targetType === 'monster' && payload.targetId) {
-      targetMob = this.monsters.get(String(payload.targetId));
+      targetMob = this.monsters.get(payload.targetId);
     } else if (payload.targetType === 'player' && payload.targetId) {
-      targetPlayer = this.players.get(Number(payload.targetId));
+      targetPlayer = this.players.get(payload.targetId);
     } else if (player.targetType === 'monster' && player.targetId) {
-      targetMob = this.monsters.get(String(player.targetId));
+      targetMob = this.monsters.get(player.targetId);
     } else if (player.targetType === 'player' && player.targetId) {
-      targetPlayer = this.players.get(Number(player.targetId));
+      targetPlayer = this.players.get(player.targetId);
     }
 
-    // Auto-select nearest alive monster in range if none explicitly targeted
     if ((!targetMob || targetMob.isDead) && (!targetPlayer || targetPlayer.isDead)) {
       let nearest: RuntimeMonster | undefined;
       let bestDist = skill.range + 0.8;
@@ -582,6 +599,7 @@ export class GameWorld {
         this.applyDamageToMonster(player, targetMob, skill.multiplier ?? 2.0, vfx, skill.stunMs);
       }
 
+      player.dirty = true;
       this.emitSelfStats(player);
       return;
     }
@@ -604,6 +622,7 @@ export class GameWorld {
       else if (skill.id === 'wizard_fireball') vfx = 'fireball';
       else if (skill.id === 'royal_true_target') vfx = 'true_target';
       this.applyDamageToPlayer(player, targetPlayer, skill.multiplier ?? 1.8, vfx, skill.stunMs);
+      player.dirty = true;
       this.emitSelfStats(player);
       return;
     }
@@ -611,7 +630,7 @@ export class GameWorld {
     this.sendChatTo(player, 'system', `範圍內沒有可攻擊的目標來施放【${skill.name}】。`);
   }
 
-  handleUseItem(player: RuntimePlayer, payload: { inventoryItemId?: number; itemTemplateId?: string }): void {
+  handleUseItem(player: RuntimePlayer, payload: { inventoryItemId?: string; itemTemplateId?: string }): void {
     if (player.isDead || player.hp <= 0) return;
     const item = payload.inventoryItemId
       ? player.inventory.find((i) => i.id === payload.inventoryItemId)
@@ -624,12 +643,11 @@ export class GameWorld {
 
     if (tpl.category === 'potion') {
       if (tpl.healHp) {
-        // Cooldown guard against draining stack at 20 TPS
         if (now - player.lastPotionTime < POTION_COOLDOWN_MS) return;
         if (player.hp >= player.maxHp) return;
         player.lastPotionTime = now;
 
-        this.consumeFromPlayer(player, item.id, 1);
+        player.inventory = consumeItemFromInventoryArray(player.inventory, item.id, 1);
         const healAmt = tpl.healHp;
         player.hp = Math.min(player.maxHp, player.hp + healAmt);
         this.emitCombatEvent({
@@ -643,7 +661,7 @@ export class GameWorld {
           text: `+${healAmt}`,
           color: '#4ade80',
         });
-        this.persistPlayer(player);
+        void this.persistPlayer(player);
         this.emitSelfStats(player);
         return;
       }
@@ -651,7 +669,7 @@ export class GameWorld {
       if (tpl.hasteDurationMs) {
         if (now - player.lastPotionTime < POTION_COOLDOWN_MS) return;
         player.lastPotionTime = now;
-        this.consumeFromPlayer(player, item.id, 1);
+        player.inventory = consumeItemFromInventoryArray(player.inventory, item.id, 1);
         player.buffs.hasteUntil = Math.max(player.buffs.hasteUntil, now) + tpl.hasteDurationMs;
         this.recalcDerivedStats(player);
         this.emitCombatEvent({
@@ -665,13 +683,14 @@ export class GameWorld {
           color: '#34d399',
         });
         this.sendChatTo(player, 'system', '喝下自我加速藥水，你的動作變得無比敏捷！');
+        void this.persistPlayer(player);
         this.emitSelfStats(player);
         return;
       }
     }
 
     if (tpl.category === 'scroll_return') {
-      this.consumeFromPlayer(player, item.id, 1);
+      player.inventory = consumeItemFromInventoryArray(player.inventory, item.id, 1);
       player.x = SAFE_ZONE.spawnX;
       player.y = SAFE_ZONE.spawnY;
       player.path = [];
@@ -688,22 +707,30 @@ export class GameWorld {
         color: '#60a5fa',
       });
       this.sendChatTo(player, 'system', '使用了回家卷軸，已安全返回說話之島新手村。');
-      this.persistPlayer(player);
+      void this.persistPlayer(player);
       this.emitSelfStats(player);
     }
   }
 
-  handleEquipItem(player: RuntimePlayer, inventoryItemId: number): void {
+  handleEquipItem(player: RuntimePlayer, inventoryItemId: string): void {
     const item = player.inventory.find((i) => i.id === inventoryItemId);
     if (!item) return;
     const tpl = getItemTemplate(item.itemTemplateId);
     if (!tpl || !tpl.equipSlot) return;
 
     const shouldEquip = !item.isEquipped;
-    updateInventoryItemEquipDb(player.id, item.id, shouldEquip, shouldEquip ? tpl.equipSlot : null);
-    player.inventory = getCharacterInventory(player.id);
+    player.inventory = player.inventory.map((it) => {
+      if (it.id === item.id) {
+        return { ...it, isEquipped: shouldEquip, equipSlot: shouldEquip ? tpl.equipSlot! : null };
+      }
+      if (shouldEquip && it.equipSlot === tpl.equipSlot) {
+        return { ...it, isEquipped: false, equipSlot: null };
+      }
+      return it;
+    });
+
     this.recalcDerivedStats(player);
-    this.persistPlayer(player);
+    void this.persistPlayer(player);
     this.emitSelfStats(player);
 
     const enchStr = item.enchantLevel > 0 ? `+${item.enchantLevel} ` : '';
@@ -714,7 +741,7 @@ export class GameWorld {
     );
   }
 
-  handleEnchantItem(player: RuntimePlayer, scrollItemId: number, targetItemId: number): void {
+  handleEnchantItem(player: RuntimePlayer, scrollItemId: string, targetItemId: string): void {
     const scroll = player.inventory.find((i) => i.id === scrollItemId);
     const target = player.inventory.find((i) => i.id === targetItemId);
     if (!scroll || !target) {
@@ -745,8 +772,8 @@ export class GameWorld {
       return;
     }
 
-    // Consume scroll first
-    this.consumeFromPlayer(player, scroll.id, 1);
+    // Consume 1 scroll
+    player.inventory = consumeItemFromInventoryArray(player.inventory, scroll.id, 1);
 
     const safeLimit = targetTpl.safeEnchant ?? (isTargetWeapon ? SAFE_ENCHANT_WEAPON : SAFE_ENCHANT_ARMOR);
     const config = this.configManager.get();
@@ -763,10 +790,11 @@ export class GameWorld {
 
     if (success) {
       const nextLevel = target.enchantLevel + 1;
-      updateInventoryItemEnchantDb(target.id, nextLevel);
-      player.inventory = getCharacterInventory(player.id);
+      player.inventory = player.inventory.map((it) =>
+        it.id === target.id ? { ...it, enchantLevel: nextLevel } : it,
+      );
       this.recalcDerivedStats(player);
-      this.persistPlayer(player);
+      void this.persistPlayer(player);
 
       this.emitCombatEvent({
         attackerType: 'system',
@@ -785,25 +813,23 @@ export class GameWorld {
         `✨ 強化成功！【+${nextLevel} ${targetTpl.name}】散發出耀眼藍金光芒！(成功率 ${chance}%)`,
       );
 
-      this.logEvent(
+      void this.logEvent(
         'enchant',
         `玩家 ${player.name} 成功強化 +${nextLevel} ${targetTpl.name} (機率 ${chance}%)`,
         { characterId: player.id, item: targetTpl.name, enchantLevel: nextLevel, success: true },
       );
 
-      // Classic Lineage +7 server-wide golden broadcast!
       if (nextLevel >= 7) {
         const msg = `🔥 全服狂賀！冒險者【${player.name}】奇蹟般地強化出【+${nextLevel} ${targetTpl.name}】！`;
         this.broadcastChat('enchant', msg);
         this.broadcastAnnouncement(msg, 'gold');
       }
     } else {
-      // Evaporation! Completely remove from DB and memory, clearing any equipped slot cleanly
       const oldLevel = target.enchantLevel;
-      deleteInventoryItemDb(target.id);
-      player.inventory = getCharacterInventory(player.id);
+      // Remove item completely (clears equipped slot & prevents ghost stats)
+      player.inventory = player.inventory.filter((it) => it.id !== target.id);
       this.recalcDerivedStats(player);
-      this.persistPlayer(player);
+      void this.persistPlayer(player);
 
       this.emitCombatEvent({
         attackerType: 'system',
@@ -822,7 +848,7 @@ export class GameWorld {
         `💥 強化失敗！【+${oldLevel} ${targetTpl.name}】發出強烈紅光後蒸發碎裂了！(成功率 ${chance}%)`,
       );
 
-      this.logEvent(
+      void this.logEvent(
         'enchant',
         `玩家 ${player.name} 強化 +${oldLevel} ${targetTpl.name} 失敗蒸發 (機率 ${chance}%)`,
         { characterId: player.id, item: targetTpl.name, enchantLevel: oldLevel, success: false },
@@ -839,7 +865,6 @@ export class GameWorld {
 
     const dist = Math.hypot(gi.x - player.x, gi.y - player.y);
     if (dist > 3.2) {
-      // Walk towards ground item
       player.path = findPath(player.x, player.y, gi.x, gi.y);
       this.sendChatTo(player, 'system', '距離掉落物太遠，正在移動過去拾取...');
       return;
@@ -848,16 +873,21 @@ export class GameWorld {
     this.groundItems.delete(groundItemId);
     if (gi.itemTemplateId === 'gold') {
       player.gold += gi.quantity;
-      this.persistPlayer(player);
       this.sendChatTo(player, 'loot', `拾取了 ${gi.quantity.toLocaleString()} 金幣。`);
     } else {
-      addItemToInventoryDb(player.id, gi.itemTemplateId, gi.quantity, gi.enchantLevel, false);
-      player.inventory = getCharacterInventory(player.id);
+      player.inventory = addItemToInventoryArray(
+        player.id,
+        player.inventory,
+        gi.itemTemplateId,
+        gi.quantity,
+        gi.enchantLevel,
+      );
       const ench = gi.enchantLevel > 0 ? `+${gi.enchantLevel} ` : '';
       this.sendChatTo(player, 'loot', `獲得道具：【${ench}${gi.name}】x${gi.quantity}。`);
     }
+    void this.persistPlayer(player);
     this.emitSelfStats(player);
-    this.pushAdminMetrics();
+    void this.pushAdminMetrics();
   }
 
   handleShopBuy(player: RuntimePlayer, npcId: string, itemTemplateId: string, quantity: number): void {
@@ -876,15 +906,14 @@ export class GameWorld {
     }
 
     player.gold -= totalCost;
-    addItemToInventoryDb(player.id, itemTemplateId, actualQty, 0, false);
-    player.inventory = getCharacterInventory(player.id);
-    this.persistPlayer(player);
+    player.inventory = addItemToInventoryArray(player.id, player.inventory, itemTemplateId, actualQty, 0);
+    void this.persistPlayer(player);
     this.emitSelfStats(player);
     this.sendChatTo(player, 'system', `向 ${npc.name} 購買了【${tpl.name}】x${actualQty}（花費 ${totalCost.toLocaleString()} 金幣）。`);
-    this.pushAdminMetrics();
+    void this.pushAdminMetrics();
   }
 
-  handleShopSell(player: RuntimePlayer, npcId: string, inventoryItemId: number, quantity: number): void {
+  handleShopSell(player: RuntimePlayer, npcId: string, inventoryItemId: string, quantity: number): void {
     const npc = WORLD_NPCS.find((n) => n.id === npcId);
     if (!npc) return;
     const item = player.inventory.find((i) => i.id === inventoryItemId);
@@ -898,25 +927,25 @@ export class GameWorld {
     const sellQty = Math.max(1, Math.min(item.quantity, Math.floor(quantity)));
     const refund = (tpl.sellPrice + item.enchantLevel * 200) * sellQty;
 
-    this.consumeFromPlayer(player, item.id, sellQty);
+    player.inventory = consumeItemFromInventoryArray(player.inventory, item.id, sellQty);
     player.gold += refund;
-    this.persistPlayer(player);
+    void this.persistPlayer(player);
     this.emitSelfStats(player);
     this.sendChatTo(player, 'system', `售出【${tpl.name}】x${sellQty}，獲得 ${refund.toLocaleString()} 金幣。`);
-    this.pushAdminMetrics();
+    void this.pushAdminMetrics();
   }
 
   handleSetAutoPotion(player: RuntimePlayer, enabled: boolean, threshold: number): void {
     player.autoPotionEnabled = Boolean(enabled);
     player.autoPotionThreshold = Math.max(10, Math.min(95, Math.round(threshold)));
-    this.persistPlayer(player);
+    void this.persistPlayer(player);
     this.emitSelfStats(player);
   }
 
   handleSetHotbar(player: RuntimePlayer, hotbar: HotbarSlot[]): void {
     if (!Array.isArray(hotbar)) return;
     player.hotbar = hotbar.slice(0, 8);
-    this.persistPlayer(player);
+    void this.persistPlayer(player);
     this.emitSelfStats(player);
   }
 
@@ -942,7 +971,7 @@ export class GameWorld {
     player.path = [];
     player.targetType = null;
     player.targetId = null;
-    this.persistPlayer(player);
+    void this.persistPlayer(player);
     this.emitSelfStats(player);
     this.sendChatTo(player, 'system', '你已在說話之島新手村復活。');
   }
@@ -967,13 +996,12 @@ export class GameWorld {
     const dt = WORLD_TICK_MS / 1000;
     this.tickCounter++;
 
-    // 1. Update Players
     for (const player of this.players.values()) {
       if (player.isDead) continue;
 
       this.recalcDerivedStats(player);
 
-      // Auto-potion check (with cooldown + alive guard!)
+      // Auto-potion check with cooldown & alive guard
       if (
         player.autoPotionEnabled &&
         player.hp > 0 &&
@@ -988,7 +1016,7 @@ export class GameWorld {
         }
       }
 
-      // Passive HP/MP Regeneration (3x faster in Safe Zone!)
+      // Passive HP/MP Regeneration (3x faster in Safe Zone)
       if (now - player.lastRegenTime >= 1500) {
         player.lastRegenTime = now;
         const inSafe = isInSafeZone(player.x, player.y);
@@ -997,17 +1025,15 @@ export class GameWorld {
         if (player.hp < player.maxHp || player.mp < player.maxMp) {
           player.hp = Math.min(player.maxHp, player.hp + hpGain);
           player.mp = Math.min(player.maxMp, player.mp + mpGain);
+          player.dirty = true;
           this.emitSelfStats(player);
         }
       }
 
-      if (player.buffs.stunUntil > now) {
-        continue;
-      }
+      if (player.buffs.stunUntil > now) continue;
 
-      // Chasing target & Auto-attack
       if (player.targetType === 'monster' && player.targetId) {
-        const mob = this.monsters.get(String(player.targetId));
+        const mob = this.monsters.get(player.targetId);
         if (!mob || mob.isDead) {
           player.targetType = null;
           player.targetId = null;
@@ -1027,7 +1053,7 @@ export class GameWorld {
           }
         }
       } else if (player.targetType === 'player' && player.targetId) {
-        const targetP = this.players.get(Number(player.targetId));
+        const targetP = this.players.get(player.targetId);
         if (
           !targetP ||
           targetP.isDead ||
@@ -1054,7 +1080,6 @@ export class GameWorld {
         }
       }
 
-      // Move along path
       if (player.path.length > 0) {
         const next = player.path[0];
         const dx = next.x - player.x;
@@ -1070,10 +1095,11 @@ export class GameWorld {
           player.x += (dx / dist) * step;
           player.y += (dy / dist) * step;
         }
+        player.dirty = true;
       }
     }
 
-    // 2. Update Monsters
+    // Update Monsters
     for (const mob of this.monsters.values()) {
       const tpl = MONSTERS[mob.kind];
       if (mob.isDead) {
@@ -1087,7 +1113,7 @@ export class GameWorld {
             const msg = `💀 區域首領【${mob.name}】已在古魯丁遺跡 (${mob.x}, ${mob.y}) 重新降臨！`;
             this.broadcastChat('boss', msg);
             this.broadcastAnnouncement(msg, 'boss');
-            this.logEvent('boss', `區域 Boss ${mob.name} 已於 (${mob.x}, ${mob.y}) 重生`);
+            void this.logEvent('boss', `區域 Boss ${mob.name} 已於 (${mob.x}, ${mob.y}) 重生`);
           }
         }
         continue;
@@ -1095,14 +1121,12 @@ export class GameWorld {
 
       if (mob.stunUntil > now) continue;
 
-      // Validate current target
       let target = mob.targetPlayerId ? this.players.get(mob.targetPlayerId) : undefined;
       if (!target || target.isDead || isInSafeZone(target.x, target.y) || Math.hypot(target.x - mob.homeX, target.y - mob.homeY) > 15) {
         mob.targetPlayerId = null;
         target = undefined;
       }
 
-      // Acquire aggro on nearby non-safe-zone players (Boss & Orc/Skeleton aggressive; Slimes retaliate or short aggro)
       if (!target && this.tickCounter % 8 === 0) {
         let closest: RuntimePlayer | undefined;
         let closestDist = mob.kind === 'slime' ? 2.6 : tpl.aggroRange;
@@ -1139,7 +1163,6 @@ export class GameWorld {
           }
         }
       } else {
-        // Gentle idle wandering near home
         if (now >= mob.nextWanderTime) {
           mob.nextWanderTime = now + 3500 + Math.random() * 4000;
           const wx = Math.round(mob.homeX + (Math.random() * 6 - 3));
@@ -1172,7 +1195,6 @@ export class GameWorld {
       }
     }
 
-    // 3. Cleanup stale ground items (older than 3 minutes)
     if (this.tickCounter % 100 === 0) {
       for (const [id, gi] of this.groundItems.entries()) {
         if (now - gi.createdAt > 180000) {
@@ -1181,7 +1203,6 @@ export class GameWorld {
       }
     }
 
-    // 4. Broadcast world tick at 10 Hz (every 2 ticks) to keep bandwidth light and silky smooth
     if (this.tickCounter % 2 === 0 && this.players.size > 0) {
       this.io.emit('world:tick', {
         serverTime: now,
@@ -1209,9 +1230,7 @@ export class GameWorld {
 
     mob.hp = Math.max(0, mob.hp - damage);
     mob.targetPlayerId = attacker.id;
-    if (stunMs && stunMs > 0) {
-      mob.stunUntil = Date.now() + stunMs;
-    }
+    if (stunMs && stunMs > 0) mob.stunUntil = Date.now() + stunMs;
 
     this.emitCombatEvent({
       attackerType: 'player',
@@ -1240,10 +1259,7 @@ export class GameWorld {
     mob.targetPlayerId = null;
     mob.respawnAt = mob.isDynamicSpawn ? 0 : Date.now() + tpl.respawnMs;
     if (mob.isDynamicSpawn) {
-      // Remove GM-spawned boss after death
-      setTimeout(() => {
-        this.monsters.delete(mob.id);
-      }, 2000);
+      setTimeout(() => this.monsters.delete(mob.id), 2000);
     }
 
     const config = this.configManager.get();
@@ -1253,7 +1269,6 @@ export class GameWorld {
     killer.exp += expGain;
     killer.alignment = Math.min(ALIGNMENT_MAX, killer.alignment + alignGain);
 
-    // Level up check
     let leveledUp = false;
     while (killer.exp >= expForNextLevel(killer.level)) {
       killer.exp -= expForNextLevel(killer.level);
@@ -1288,13 +1303,11 @@ export class GameWorld {
       color: '#a78bfa',
     });
 
-    // Gold drop (drop on ground near mob)
     const goldAmt = Math.round(
       (tpl.goldMin + Math.random() * (tpl.goldMax - tpl.goldMin)) * Math.max(1, config.dropRate * 0.75),
     );
     this.spawnGroundItem('gold', '金幣', goldAmt, 0, mob.x, mob.y);
 
-    // Item drops multiplied by dropRate
     const droppedNames: string[] = [`${goldAmt} 金幣`];
     for (const drop of tpl.drops) {
       const effectiveChance = Math.min(1, drop.chance * config.dropRate);
@@ -1319,15 +1332,15 @@ export class GameWorld {
       const msg = `👑 英雄【${killer.name}】成功討伐了區域首領【${mob.name}】！戰利品：${droppedNames.join('、')}`;
       this.broadcastChat('boss', msg);
       this.broadcastAnnouncement(msg, 'boss');
-      this.logEvent('boss', `玩家 ${killer.name} 擊殺了 Boss ${mob.name}，掉落：${droppedNames.join('、')}`, {
+      void this.logEvent('boss', `玩家 ${killer.name} 擊殺了 Boss ${mob.name}，掉落：${droppedNames.join('、')}`, {
         characterId: killer.id,
         bossId: mob.id,
       });
     }
 
-    this.persistPlayer(killer);
+    void this.persistPlayer(killer);
     this.emitSelfStats(killer);
-    this.pushAdminMetrics();
+    void this.pushAdminMetrics();
   }
 
   private applyMonsterAttack(mob: RuntimeMonster, target: RuntimePlayer): void {
@@ -1358,7 +1371,9 @@ export class GameWorld {
       target.targetId = null;
       mob.targetPlayerId = null;
       this.sendChatTo(target, 'pvp', `你被【${mob.name}】擊倒了！請點擊復活按鈕返回新手村。`);
-      this.persistPlayer(target);
+      void this.persistPlayer(target);
+    } else {
+      target.dirty = true;
     }
 
     this.emitSelfStats(target);
@@ -1373,16 +1388,13 @@ export class GameWorld {
   ): void {
     if (victim.isDead || isInSafeZone(attacker.x, attacker.y) || isInSafeZone(victim.x, victim.y)) return;
     const now = Date.now();
-    // Mark attacker purple if attacking lawful/neutral player
     if (victim.alignment >= 0 && attacker.alignment >= 0) {
       attacker.buffs.purpleUntil = now + 20000;
     }
 
     const damage = Math.max(3, Math.round((attacker.atk * multiplier - victim.def * 0.6) * (0.9 + Math.random() * 0.2)));
     victim.hp = Math.max(0, victim.hp - damage);
-    if (stunMs && stunMs > 0) {
-      victim.buffs.stunUntil = now + stunMs;
-    }
+    if (stunMs && stunMs > 0) victim.buffs.stunUntil = now + stunMs;
 
     this.emitCombatEvent({
       attackerType: 'player',
@@ -1406,20 +1418,18 @@ export class GameWorld {
       victim.targetId = null;
 
       if (victim.alignment >= 0) {
-        // Deduct alignment heavily -> Red player (Chaotic)
         attacker.alignment = Math.max(ALIGNMENT_MIN, Math.min(-1000, attacker.alignment - 2500));
         const msg = `⚔️【${attacker.name}】在古魯丁野外擊殺了【${victim.name}】，正義值驟降並成為紅人！`;
         this.broadcastChat('pvp', msg);
-        this.logEvent('pvp', `${attacker.name} 擊殺了 ${victim.name}，正義值變為 ${attacker.alignment}`);
+        void this.logEvent('pvp', `${attacker.name} 擊殺了 ${victim.name}，正義值變為 ${attacker.alignment}`);
       } else {
-        // Killing a red player rewards alignment
         attacker.alignment = Math.min(ALIGNMENT_MAX, attacker.alignment + 500);
         const msg = `🛡️【${attacker.name}】懲戒了邪惡紅人【${victim.name}】！`;
         this.broadcastChat('pvp', msg);
-        this.logEvent('pvp', `${attacker.name} 擊殺了紅人 ${victim.name}`);
+        void this.logEvent('pvp', `${attacker.name} 擊殺了紅人 ${victim.name}`);
       }
-      this.persistPlayer(attacker);
-      this.persistPlayer(victim);
+      void this.persistPlayer(attacker);
+      void this.persistPlayer(victim);
       this.emitSelfStats(attacker);
     }
 
@@ -1436,8 +1446,6 @@ export class GameWorld {
   ): void {
     const offsetX = (Math.random() - 0.5) * 1.4;
     const offsetY = (Math.random() - 0.5) * 1.4;
-    const x = Number((baseX + offsetX).toFixed(2));
-    const y = Number((baseY + offsetY).toFixed(2));
     const id = `gi_${crypto.randomUUID().slice(0, 8)}`;
     this.groundItems.set(id, {
       id,
@@ -1445,25 +1453,30 @@ export class GameWorld {
       name,
       quantity,
       enchantLevel,
-      x,
-      y,
+      x: Number((baseX + offsetX).toFixed(2)),
+      y: Number((baseY + offsetY).toFixed(2)),
       createdAt: Date.now(),
     });
   }
 
-  private consumeFromPlayer(player: RuntimePlayer, inventoryItemId: number, amount = 1): void {
-    consumeInventoryItemDb(inventoryItemId, amount);
-    player.inventory = getCharacterInventory(player.id);
-  }
-
   // ==================== GM Real-Time Interventions ====================
 
-  getAdminDashboardMetrics(): AdminDashboardMetrics {
-    const dbStats = getDatabaseMetrics();
+  async getAdminDashboardMetrics(): Promise<AdminDashboardMetrics> {
+    const [users, chars, recentLogs] = await Promise.all([
+      listAllUsers(),
+      listAllCharacters(),
+      getRecentEventLogsDoc(40),
+    ]);
+
+    let totalGold = 0;
+    for (const c of chars) {
+      const live = this.players.get(c.id);
+      totalGold += live ? Math.round(live.gold) : c.gold;
+    }
+
     let aliveMonsters = 0;
     const bossStatus: AdminDashboardMetrics['bossStatus'] = [];
     const now = Date.now();
-
     for (const mob of this.monsters.values()) {
       if (!mob.isDead) aliveMonsters++;
       if (mob.isBoss) {
@@ -1482,60 +1495,62 @@ export class GameWorld {
 
     return {
       onlineCount: this.players.size,
-      totalAccounts: dbStats.totalAccounts,
-      totalCharacters: dbStats.totalCharacters,
-      totalGoldInCirculation: dbStats.totalGoldInCirculation,
+      totalAccounts: users.length,
+      totalCharacters: chars.length,
+      totalGoldInCirculation: totalGold,
       uptimeSeconds: Math.floor((now - this.startedAt) / 1000),
       tickRate: WORLD_TICK_RATE,
       aliveMonsters,
       bossStatus,
       config: this.configManager.get(),
-      recentLogs: getRecentEventLogsDb(40),
+      recentLogs,
     };
   }
 
-  getAdminPlayersList(): AdminPlayerSummary[] {
-    const rows = listAllCharactersWithAccount();
-    return rows.map((row) => {
-      const live = this.players.get(row.id);
-      const inventory = live ? live.inventory : getCharacterInventory(row.id);
+  async getAdminPlayersList(): Promise<AdminPlayerSummary[]> {
+    const [users, chars] = await Promise.all([listAllUsers(), listAllCharacters()]);
+    const userMap = new Map(users.map((u) => [u.uid, u]));
+
+    return chars.map((c) => {
+      const u = userMap.get(c.ownerId);
+      const live = this.players.get(c.id);
       return {
-        id: row.id,
-        accountId: row.account_id,
-        username: row.username,
-        accountRole: row.account_role,
-        isBanned: row.is_banned === 1,
-        banReason: row.ban_reason,
-        name: row.name,
-        classType: row.class_type,
-        level: live ? live.level : row.level,
-        exp: live ? live.exp : row.exp,
-        hp: live ? Math.round(live.hp) : row.hp,
-        maxHp: live ? Math.round(live.maxHp) : row.max_hp,
-        mp: live ? Math.round(live.mp) : row.mp,
-        maxMp: live ? Math.round(live.maxMp) : row.max_mp,
-        gold: live ? Math.round(live.gold) : row.gold,
-        alignment: live ? Math.round(live.alignment) : row.alignment,
-        x: live ? Number(live.x.toFixed(1)) : Number(row.pos_x.toFixed(1)),
-        y: live ? Number(live.y.toFixed(1)) : Number(row.pos_y.toFixed(1)),
+        id: c.id,
+        ownerId: c.ownerId,
+        email: u?.email ?? c.ownerEmail,
+        displayName: u?.displayName ?? c.ownerEmail,
+        accountRole: u?.role ?? 'player',
+        isBanned: u?.isBanned ?? false,
+        banReason: u?.banReason ?? null,
+        name: c.name,
+        classType: c.classType,
+        level: live ? live.level : c.level,
+        exp: live ? live.exp : c.exp,
+        hp: live ? Math.round(live.hp) : c.hp,
+        maxHp: live ? Math.round(live.maxHp) : c.maxHp,
+        mp: live ? Math.round(live.mp) : c.mp,
+        maxMp: live ? Math.round(live.maxMp) : c.maxMp,
+        gold: live ? Math.round(live.gold) : c.gold,
+        alignment: live ? Math.round(live.alignment) : c.alignment,
+        x: live ? Number(live.x.toFixed(1)) : Number(c.posX.toFixed(1)),
+        y: live ? Number(live.y.toFixed(1)) : Number(c.posY.toFixed(1)),
         online: Boolean(live),
-        inventory,
+        inventory: live ? live.inventory : c.inventory,
       };
     });
   }
 
-  adminModifyPlayer(
-    charId: number,
+  async adminModifyPlayer(
+    charId: string,
     patch: { level?: number; gold?: number; hp?: number; mp?: number; alignment?: number },
-  ): { ok: boolean; error?: string } {
-    const row = findCharacterById(charId);
-    if (!row) return { ok: false, error: '找不到指定角色。' };
+  ): Promise<{ ok: boolean; error?: string }> {
+    const doc = await findCharacterById(charId);
+    if (!doc) return { ok: false, error: '找不到指定角色。' };
 
     const live = this.players.get(charId);
     const changes: string[] = [];
 
     if (live) {
-      // Update live memory FIRST, then persist to SQLite to guarantee consistency
       if (patch.level !== undefined && Number.isFinite(patch.level)) {
         live.level = Math.max(1, Math.min(99, Math.round(patch.level)));
         changes.push(`等級→Lv.${live.level}`);
@@ -1558,16 +1573,15 @@ export class GameWorld {
         live.mp = Math.max(0, Math.min(live.maxMp, Math.round(patch.mp)));
         changes.push(`MP→${live.mp}`);
       }
-      this.persistPlayer(live);
+      await this.persistPlayer(live);
       this.emitSelfStats(live);
       this.sendChatTo(live, 'gm', `🛠️ GM 調整了你的角色屬性：${changes.join('、')}。`);
     } else {
-      const nextLevel = patch.level !== undefined ? Math.max(1, Math.min(99, Math.round(patch.level))) : row.level;
-      const cls = CLASSES[row.class_type];
-      const inv = getCharacterInventory(charId);
+      const nextLevel = patch.level !== undefined ? Math.max(1, Math.min(99, Math.round(patch.level))) : doc.level;
+      const cls = CLASSES[doc.classType];
       let bonusHp = 0;
       let bonusMp = 0;
-      for (const item of inv) {
+      for (const item of doc.inventory) {
         if (!item.isEquipped) continue;
         const tpl = getItemTemplate(item.itemTemplateId);
         if (tpl?.maxHpBonus) bonusHp += tpl.maxHpBonus;
@@ -1575,73 +1589,52 @@ export class GameWorld {
       }
       const nextMaxHp = cls.baseHp + (nextLevel - 1) * cls.hpPerLevel + bonusHp;
       const nextMaxMp = cls.baseMp + (nextLevel - 1) * cls.mpPerLevel + bonusMp;
-      const nextGold = patch.gold !== undefined ? Math.max(0, Math.round(patch.gold)) : row.gold;
+      const nextGold = patch.gold !== undefined ? Math.max(0, Math.round(patch.gold)) : doc.gold;
       const nextAlign =
         patch.alignment !== undefined
           ? Math.max(ALIGNMENT_MIN, Math.min(ALIGNMENT_MAX, Math.round(patch.alignment)))
-          : row.alignment;
+          : doc.alignment;
       const nextHp =
-        patch.hp !== undefined ? Math.max(1, Math.min(nextMaxHp, Math.round(patch.hp))) : Math.min(row.hp, nextMaxHp);
+        patch.hp !== undefined ? Math.max(1, Math.min(nextMaxHp, Math.round(patch.hp))) : Math.min(doc.hp, nextMaxHp);
       const nextMp =
-        patch.mp !== undefined ? Math.max(0, Math.min(nextMaxMp, Math.round(patch.mp))) : Math.min(row.mp, nextMaxMp);
+        patch.mp !== undefined ? Math.max(0, Math.min(nextMaxMp, Math.round(patch.mp))) : Math.min(doc.mp, nextMaxMp);
 
-      let hotbar: HotbarSlot[];
-      try {
-        hotbar = JSON.parse(row.hotbar_json) as HotbarSlot[];
-      } catch {
-        hotbar = getDefaultHotbar(row.class_type);
-      }
-
-      saveCharacterState({
-        id: row.id,
+      await saveCharacterDoc({
+        id: doc.id,
         level: nextLevel,
-        exp: row.exp,
         hp: nextHp,
         maxHp: nextMaxHp,
         mp: nextMp,
         maxMp: nextMaxMp,
         gold: nextGold,
         alignment: nextAlign,
-        x: row.pos_x,
-        y: row.pos_y,
-        autoPotionEnabled: row.auto_potion_enabled === 1,
-        autoPotionThreshold: row.auto_potion_threshold,
-        hotbar,
       });
       changes.push(`Lv.${nextLevel} / 金幣 ${nextGold.toLocaleString()} / 正義 ${nextAlign}`);
     }
 
-    this.logEvent('gm', `GM 修改了玩家【${row.name}】數值：${changes.join('、')}`, { characterId: charId });
-    this.pushAdminMetrics();
+    await this.logEvent('gm', `GM 修改了玩家【${doc.name}】數值：${changes.join('、')}`, { characterId: charId });
+    void this.pushAdminMetrics();
     return { ok: true };
   }
 
-  adminGrantItem(
-    charId: number,
+  async adminGrantItem(
+    charId: string,
     itemTemplateId: string,
     quantity = 1,
     enchantLevel = 0,
-  ): { ok: boolean; error?: string } {
-    const row = findCharacterById(charId);
-    if (!row) return { ok: false, error: '找不到指定角色。' };
+  ): Promise<{ ok: boolean; error?: string }> {
+    const doc = await findCharacterById(charId);
+    if (!doc) return { ok: false, error: '找不到指定角色。' };
     const tpl = getItemTemplate(itemTemplateId);
     if (!tpl) return { ok: false, error: '無效的道具模板 ID。' };
 
     const qty = Math.max(1, Math.min(99, Math.floor(quantity)));
     const ench = tpl.stackable ? 0 : Math.max(0, Math.min(12, Math.floor(enchantLevel)));
 
-    if (tpl.stackable) {
-      addItemToInventoryDb(charId, itemTemplateId, qty, 0, false);
-    } else {
-      for (let i = 0; i < qty; i++) {
-        addItemToInventoryDb(charId, itemTemplateId, 1, ench, false);
-      }
-    }
-
-    // Sync live in-memory inventory immediately so 5s save never desyncs & player can enchant right away
     const live = this.players.get(charId);
     if (live) {
-      live.inventory = getCharacterInventory(charId);
+      live.inventory = addItemToInventoryArray(charId, live.inventory, itemTemplateId, qty, ench);
+      await this.persistPlayer(live);
       this.emitSelfStats(live);
       live.socket.emit('gm:itemReceived', {
         itemTemplateId,
@@ -1651,72 +1644,78 @@ export class GameWorld {
       });
       const enchStr = ench > 0 ? `+${ench} ` : '';
       this.sendChatTo(live, 'gm', `🎁 收到 GM 派發的獎勵道具：【${enchStr}${tpl.name}】x${qty}（已直接放入背包）！`);
+    } else {
+      const updatedInv = addItemToInventoryArray(charId, doc.inventory, itemTemplateId, qty, ench);
+      await saveCharacterDoc({ id: doc.id, inventory: updatedInv });
     }
 
     const enchStr = ench > 0 ? `+${ench} ` : '';
-    this.logEvent('gm', `GM 向玩家【${row.name}】發送道具：【${enchStr}${tpl.name}】x${qty}`, {
+    await this.logEvent('gm', `GM 向玩家【${doc.name}】發送道具：【${enchStr}${tpl.name}】x${qty}`, {
       characterId: charId,
       itemTemplateId,
       quantity: qty,
       enchantLevel: ench,
     });
-    this.pushAdminMetrics();
+    void this.pushAdminMetrics();
     return { ok: true };
   }
 
-  adminKickPlayer(charId: number, reason = '已被 GM 強制請離伺服器。'): { ok: boolean; error?: string } {
+  async adminKickPlayer(charId: string, reason = '已被 GM 強制請離伺服器。'): Promise<{ ok: boolean; error?: string }> {
     const live = this.players.get(charId);
     if (!live) return { ok: false, error: '該玩家目前不在線上。' };
 
-    this.persistPlayer(live);
+    await this.persistPlayer(live);
     live.socket.emit('system:kicked', { reason });
     live.socket.disconnect(true);
     this.socketToCharId.delete(live.socket.id);
     this.players.delete(charId);
 
-    this.logEvent('gm', `GM 將玩家【${live.name}】踢下線（原因：${reason}）`, { characterId: charId });
-    this.pushAdminMetrics();
+    await this.logEvent('gm', `GM 將玩家【${live.name}】踢下線（原因：${reason}）`, { characterId: charId });
+    void this.pushAdminMetrics();
     return { ok: true };
   }
 
-  adminBanAccount(accountId: number, isBanned: boolean, reason?: string): { ok: boolean } {
-    setAccountBan(accountId, isBanned, reason ?? null);
+  async adminBanAccount(uid: string, isBanned: boolean, reason?: string): Promise<{ ok: boolean }> {
+    await setUserBan(uid, isBanned, reason ?? null);
     if (isBanned) {
       for (const player of Array.from(this.players.values())) {
-        if (player.accountId === accountId) {
-          this.adminKickPlayer(player.id, `帳號已被封鎖：${reason || '違反遊戲規章'}`);
+        if (player.ownerId === uid) {
+          await this.adminKickPlayer(player.id, `帳號已被封鎖：${reason || '違反遊戲規章'}`);
         }
       }
     }
-    this.logEvent('gm', `GM ${isBanned ? '封鎖' : '解除封鎖'}了帳號 #${accountId}${reason ? `（${reason}）` : ''}`);
-    this.pushAdminMetrics();
+    await this.logEvent('gm', `GM ${isBanned ? '封鎖' : '解除封鎖'}了帳號 ${uid}${reason ? `（${reason}）` : ''}`);
+    void this.pushAdminMetrics();
     return { ok: true };
   }
 
-  adminUpdateConfig(patch: Partial<ServerConfig>): ServerConfig {
-    const updated = this.configManager.update(patch);
+  async adminUpdateConfig(patch: Partial<ServerConfig>): Promise<ServerConfig> {
+    const updated = await this.configManager.update(patch);
     this.io.emit('config:updated', updated);
     this.broadcastChat(
       'gm',
       `⚙️ 全服數值已熱更新：經驗倍率 ${updated.expRate}x、掉寶倍率 ${updated.dropRate}x、過安定衝裝率 ${updated.enchantBaseSuccessRate}%！`,
     );
-    this.logEvent(
+    await this.logEvent(
       'gm',
       `GM 熱更新全服參數：EXP ${updated.expRate}x / DROP ${updated.dropRate}x / ENCHANT ${updated.enchantBaseSuccessRate}%`,
     );
-    this.pushAdminMetrics();
+    void this.pushAdminMetrics();
     return updated;
   }
 
-  adminSendAnnouncement(message: string): void {
+  async adminSendAnnouncement(message: string): Promise<void> {
     const clean = message.trim().slice(0, 200);
     if (!clean) return;
     this.broadcastAnnouncement(`📢 [GM 全服公告] ${clean}`, 'gm');
     this.broadcastChat('gm', `📢 [GM 全服公告] ${clean}`);
-    this.logEvent('gm', `GM 發送全服公告：${clean}`);
+    await this.logEvent('gm', `GM 發送全服公告：${clean}`);
   }
 
-  adminSpawnDeathKnight(x: number, y: number): { ok: boolean; error?: string; x?: number; y?: number; id?: string } {
+  async adminSpawnDeathKnight(
+    x: number,
+    y: number,
+  ): Promise<{ ok: boolean; error?: string; x?: number; y?: number; id?: string }> {
     if (isInSafeZone(x, y)) {
       return { ok: false, error: '無法在新手村安全區內召喚 Boss，請指定古魯丁野外座標（例如 X: 30, Y: 17）。' };
     }
@@ -1755,60 +1754,53 @@ export class GameWorld {
     const msg = `🔥 警訊！GM 已於古魯丁野外 (${walkable.x}, ${walkable.y}) 召喚了【死亡騎士 Boss】！全服勇士請前往討伐！`;
     this.broadcastAnnouncement(msg, 'boss');
     this.broadcastChat('boss', msg);
-    this.logEvent('boss', `GM 於 (${walkable.x}, ${walkable.y}) 召喚了死亡騎士 Boss`, { id, x: walkable.x, y: walkable.y });
-    this.pushAdminMetrics();
+    await this.logEvent('boss', `GM 於 (${walkable.x}, ${walkable.y}) 召喚了死亡騎士 Boss`, {
+      id,
+      x: walkable.x,
+      y: walkable.y,
+    });
+    void this.pushAdminMetrics();
     return { ok: true, x: walkable.x, y: walkable.y, id };
   }
 
   // ==================== Helpers ====================
 
   private emitCombatEvent(evt: Omit<CombatEvent, 'id'>): void {
-    this.io.emit('combat:event', {
-      id: crypto.randomUUID(),
-      ...evt,
-    });
+    this.io.emit('combat:event', { id: crypto.randomUUID(), ...evt });
   }
 
   private broadcastChat(channel: ChatChannel, message: string): void {
-    const payload: ChatMessage = {
-      id: crypto.randomUUID(),
-      channel,
-      message,
-      timestamp: Date.now(),
-    };
-    this.io.emit('chat:message', payload);
+    this.io.emit('chat:message', { id: crypto.randomUUID(), channel, message, timestamp: Date.now() });
   }
 
   private sendChatTo(player: RuntimePlayer, channel: ChatChannel, message: string): void {
-    player.socket.emit('chat:message', {
-      id: crypto.randomUUID(),
-      channel,
-      message,
-      timestamp: Date.now(),
-    });
+    player.socket.emit('chat:message', { id: crypto.randomUUID(), channel, message, timestamp: Date.now() });
   }
 
   private broadcastAnnouncement(message: string, level: AnnouncementEvent['level']): void {
-    this.io.emit('system:announcement', {
-      id: crypto.randomUUID(),
-      message,
-      level,
-      timestamp: Date.now(),
-    });
+    this.io.emit('system:announcement', { id: crypto.randomUUID(), message, level, timestamp: Date.now() });
   }
 
-  private logEvent(
+  private async logEvent(
     category: EventLogEntry['category'],
     message: string,
     metadata?: Record<string, unknown>,
-  ): void {
-    const entry = insertEventLogDb(category, message, metadata);
-    this.adminNs.emit('admin:eventLog', entry);
+  ): Promise<void> {
+    try {
+      const entry = await insertEventLogDoc(category, message, metadata);
+      this.adminNs.emit('admin:eventLog', entry);
+    } catch (err) {
+      console.error('[GameWorld] Failed to log event:', err);
+    }
   }
 
-  private pushAdminMetrics(): void {
-    if (this.adminNs.sockets.size > 0) {
-      this.adminNs.emit('admin:metrics', this.getAdminDashboardMetrics());
+  private async pushAdminMetrics(): Promise<void> {
+    if (this.adminNs.sockets.size === 0) return;
+    try {
+      const metrics = await this.getAdminDashboardMetrics();
+      this.adminNs.emit('admin:metrics', metrics);
+    } catch (err) {
+      console.error('[GameWorld] Failed to push admin metrics:', err);
     }
   }
 
@@ -1839,7 +1831,7 @@ export class GameWorld {
   private toPrivateState(player: RuntimePlayer): PlayerPrivateState {
     return {
       ...this.toPublicState(player),
-      accountId: player.accountId,
+      ownerId: player.ownerId,
       exp: player.exp,
       expToNext: expForNextLevel(player.level),
       gold: Math.round(player.gold),
