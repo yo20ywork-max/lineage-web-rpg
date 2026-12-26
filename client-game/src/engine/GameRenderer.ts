@@ -81,6 +81,7 @@ export class GameRenderer {
   private lockedTargetKey: string | null = null;
   private moveMarker: { wx: number; wy: number; startedAt: number; until: number } | null = null;
   private entityHitUntil = new Map<string, number>();
+  private entityDirState = new Map<string, { x: number; y: number; dir: number }>();
   private rafId = 0;
 
   constructor(canvas: HTMLCanvasElement, minimapCanvas: HTMLCanvasElement) {
@@ -105,6 +106,36 @@ export class GameRenderer {
     this.zoom = Math.max(1.08, Math.min(1.85, this.viewH / (8.5 * HERO_BASE_HEIGHT)));
   }
 
+  /**
+   * Convert isometric world delta (dx, dy) to Flare 8-direction row index:
+   * 0=W, 1=NW, 2=N, 3=NE, 4=E, 5=SE, 6=S, 7=SW
+   */
+  private worldDeltaToDir8(dx: number, dy: number): number {
+    const dsx = dx - dy;
+    const dsy = (dx + dy) * 0.5;
+    const angle = Math.atan2(dsy, dsx);
+    return ((Math.round((angle + Math.PI) / (Math.PI / 4)) % 8) + 8) % 8;
+  }
+
+  private resolveEntityDir8(key: string, x: number, y: number, fallbackFacing: number): number {
+    const prev = this.entityDirState.get(key);
+    if (!prev) {
+      const dir = fallbackFacing >= 0 ? 5 : 7; // Default heroic SE (5) or SW (7)
+      this.entityDirState.set(key, { x, y, dir });
+      return dir;
+    }
+    const dx = x - prev.x;
+    const dy = y - prev.y;
+    if (Math.hypot(dx, dy) > 0.015) {
+      const dir = this.worldDeltaToDir8(dx, dy);
+      prev.x = x;
+      prev.y = y;
+      prev.dir = dir;
+      return dir;
+    }
+    return prev.dir;
+  }
+
   setState(params: {
     self?: PlayerPrivateState;
     players?: PlayerPublicState[];
@@ -113,8 +144,18 @@ export class GameRenderer {
     groundItems?: GroundItemState[];
   }): void {
     if (params.self) this.self = params.self;
-    if (params.players) this.players = params.players;
-    if (params.monsters) this.monsters = params.monsters;
+    if (params.players) {
+      this.players = params.players;
+      for (const p of params.players) {
+        this.resolveEntityDir8(`plr:${p.id}`, p.x, p.y, p.facing);
+      }
+    }
+    if (params.monsters) {
+      this.monsters = params.monsters;
+      for (const m of params.monsters) {
+        this.resolveEntityDir8(`mob:${m.id}`, m.x, m.y, m.facing);
+      }
+    }
     if (params.npcs) this.npcs = params.npcs;
     if (params.groundItems) this.groundItems = params.groundItems;
   }
@@ -124,6 +165,16 @@ export class GameRenderer {
     if (evt.damage && evt.targetId) {
       const k = evt.targetType === 'monster' ? `mob:${evt.targetId}` : `plr:${evt.targetId}`;
       this.entityHitUntil.set(k, Date.now() + 220);
+    }
+    // Snap attacker facing toward target in 8 directions on combat swing/cast
+    if (evt.attackerId && evt.fromX !== undefined && evt.fromY !== undefined) {
+      const ak = evt.attackerType === 'monster' ? `mob:${evt.attackerId}` : `plr:${evt.attackerId}`;
+      const dx = evt.x - evt.fromX;
+      const dy = evt.y - evt.fromY;
+      if (Math.hypot(dx, dy) > 0.05) {
+        const dir = this.worldDeltaToDir8(dx, dy);
+        this.entityDirState.set(ak, { x: evt.fromX, y: evt.fromY, dir });
+      }
     }
   }
 
@@ -435,7 +486,7 @@ export class GameRenderer {
       });
     }
 
-    // 3c. Village NPCs (Pandora, Gunther, Teleporter Hilde)
+    // 3c. Village NPCs (Pandora, Gunther, Teleporter Hilde — true 8-direction Flare NPCs!)
     for (const npc of this.npcs) {
       const pos = worldToScreen(npc.x, npc.y);
       const sx = pos.sx;
@@ -447,8 +498,9 @@ export class GameRenderer {
         npc.role === 'general_store'
           ? 'npc_pandora'
           : npc.role === 'teleporter'
-            ? 'hero_wizard'
+            ? 'npc_hilde'
             : 'npc_gunther';
+      const npcDir = npc.role === 'general_store' ? 5 : npc.role === 'teleporter' ? 6 : 7;
       const sprite = assets.getSprite(spriteKey);
       const depth = npc.x + npc.y;
 
@@ -458,7 +510,7 @@ export class GameRenderer {
         priority: 5,
         minX: vx - 30 * z,
         maxX: vx + 30 * z,
-        minY: vy - 80 * z,
+        minY: vy - 82 * z,
         maxY: vy + 14 * z,
         depth,
         result: { type: 'npc', npc },
@@ -468,7 +520,7 @@ export class GameRenderer {
         lightSources.push({ sx: sx - 10, sy: sy - 26, color: '#ffb84d', radius: 75, alpha: 0.26 });
       } else if (npc.role === 'teleporter') {
         const pulse = 0.85 + Math.sin(time * 0.005) * 0.15;
-        lightSources.push({ sx, sy: sy - 24, color: '#6ea8fe', radius: 92 * pulse, alpha: 0.34 * pulse });
+        lightSources.push({ sx, sy: sy - 24, color: '#6ea8fe', radius: 98 * pulse, alpha: 0.36 * pulse });
       }
 
       drawables.push({
@@ -481,9 +533,8 @@ export class GameRenderer {
           }
           this.drawContactShadow(ctx, sx, sy + 2, 21, 9.5, 0.56);
           if (sprite) {
-            const idleIdx = this.pickAnimFrame(sprite.frames.idle, time, 520);
-            const breathe = Math.sin(time * 0.0032 + npc.x) * 1.1;
-            this.drawSpriteFrame(ctx, sprite, idleIdx, sx, sy + breathe, 1, 1);
+            const idleIdx = this.pickAnimFrame(sprite.frames.idle, time, 420);
+            this.drawSpriteFrame(ctx, sprite, idleIdx, npcDir, sx, sy, 1, 1);
           }
           ctx.save();
           ctx.font = 'bold 11px "Noto Serif TC", Georgia, serif';
@@ -491,15 +542,15 @@ export class GameRenderer {
           ctx.lineWidth = 3;
           ctx.strokeStyle = 'rgba(0,0,0,0.92)';
           const tag = `[${npc.title}] ${npc.name}`;
-          ctx.strokeText(tag, sx, sy - 78);
+          ctx.strokeText(tag, sx, sy - 80);
           ctx.fillStyle = hovered ? '#fff3c4' : npc.role === 'teleporter' ? '#93c5fd' : '#e2be68';
-          ctx.fillText(tag, sx, sy - 78);
+          ctx.fillText(tag, sx, sy - 80);
           ctx.restore();
         },
       });
     }
 
-    // 3d. Monsters & Death Knight Boss
+    // 3d. Monsters & Death Knight Boss (8-direction 12-frame pre-rendered Flare creatures)
     for (const mob of this.monsters) {
       if (mob.isDead) continue;
       const pos = worldToScreen(mob.x, mob.y);
@@ -515,14 +566,15 @@ export class GameRenderer {
       const depth = mob.x + mob.y;
       const hitUntil = this.entityHitUntil.get(key) ?? 0;
       const isHit = hitUntil > now;
+      const dir8 = this.entityDirState.get(key)?.dir ?? (mob.facing >= 0 ? 5 : 7);
 
       const vx = toViewportX(sx);
       const vy = toViewportY(sy);
       this.hitboxes.push({
         priority: 4,
-        minX: vx - (isBoss ? 48 : 30) * z,
-        maxX: vx + (isBoss ? 48 : 30) * z,
-        minY: vy - (isBoss ? 128 : 80) * z,
+        minX: vx - (isBoss ? 52 : 32) * z,
+        maxX: vx + (isBoss ? 52 : 32) * z,
+        minY: vy - (isBoss ? 136 : 82) * z,
         maxY: vy + 16 * z,
         depth,
         result: { type: 'monster', monster: mob },
@@ -532,9 +584,9 @@ export class GameRenderer {
         const pulse = 0.85 + Math.sin(time * 0.0065) * 0.15;
         lightSources.push({
           sx,
-          sy: sy - 44,
+          sy: sy - 46,
           color: '#e0341c',
-          radius: 185 * pulse,
+          radius: 190 * pulse,
           alpha: 0.48 * pulse,
         });
       }
@@ -542,56 +594,54 @@ export class GameRenderer {
       drawables.push({
         depth,
         draw: () => {
-          // Dark-crimson magic lock-on sigil ONLY when hovered or targeted (or subtle Boss altar aura)
           if (locked || hovered) {
             this.drawGroundRing(
               ctx,
               sx,
               sy + 3,
-              isBoss ? 38 : 23,
+              isBoss ? 40 : 24,
               locked ? 'rgba(214, 38, 32, 0.94)' : 'rgba(186, 62, 46, 0.68)',
               time,
               true,
             );
           } else if (isBoss) {
-            this.drawGroundRing(ctx, sx, sy + 4, 34, 'rgba(168, 28, 22, 0.66)', time * 0.7, true);
+            this.drawGroundRing(ctx, sx, sy + 4, 36, 'rgba(168, 28, 22, 0.66)', time * 0.7, true);
           }
 
-          this.drawContactShadow(ctx, sx, sy + 3, isBoss ? 35 : mob.kind === 'slime' ? 18 : 22, isBoss ? 16 : 10, 0.62);
+          this.drawContactShadow(ctx, sx, sy + 3, isBoss ? 38 : mob.kind === 'slime' ? 20 : 23, isBoss ? 17 : 10, 0.62);
 
           if (sprite) {
             const isMoving = Boolean(mob.targetPlayerId) && !mob.isAttacking;
             let frame: number;
             if (isHit) {
-              frame = this.pickAnimFrame(sprite.frames.hit, time, 120);
+              frame = this.pickAnimFrame(sprite.frames.hit, time, 110);
             } else if (mob.isAttacking) {
-              frame = this.pickAnimFrame(sprite.frames.attack, time, 95);
+              frame = this.pickAnimFrame(sprite.frames.attack, time, 92);
             } else if (isMoving) {
-              frame = this.pickAnimFrame(sprite.frames.walk, time, 160);
+              frame = this.pickAnimFrame(sprite.frames.walk, time, 125);
             } else {
-              frame = this.pickAnimFrame(sprite.frames.idle, time, 520);
+              frame = this.pickAnimFrame(sprite.frames.idle, time, 460);
             }
-            const shakeX = isHit ? Math.sin(time * 0.09) * 3.2 : 0;
-            const bob = isMoving ? Math.abs(Math.sin(time * 0.015)) * 3.0 : Math.sin(time * 0.004 + mob.x) * 1.1;
-            this.drawSpriteFrame(ctx, sprite, frame, sx + shakeX, sy - bob, mob.facing, 1);
+            const shakeX = isHit ? Math.sin(time * 0.09) * 3.0 : 0;
+            this.drawSpriteFrame(ctx, sprite, frame, dir8, sx + shakeX, sy, mob.facing, 1);
           }
 
           if (mob.stunUntil > now) {
-            this.drawStunStars(ctx, sx, sy - (isBoss ? 128 : 76), time);
+            this.drawStunStars(ctx, sx, sy - (isBoss ? 132 : 78), time);
           }
 
-          this.drawEntityPlate(ctx, sx, sy - (isBoss ? 134 : mob.kind === 'slime' ? 54 : 82), {
+          this.drawEntityPlate(ctx, sx, sy - (isBoss ? 138 : mob.kind === 'slime' ? 56 : 84), {
             name: isBoss ? `[首領] ${mob.name} Lv.${mob.level}` : `${mob.name} Lv.${mob.level}`,
             nameColor: isBoss ? '#f59892' : '#d6b48c',
             hpRatio: mob.hp / Math.max(1, mob.maxHp),
-            barWidth: isBoss ? 84 : 44,
+            barWidth: isBoss ? 86 : 44,
             barColor: isBoss ? '#b91c1c' : '#b45309',
           });
         },
       });
     }
 
-    // 3e. Players (ZERO yellow hollow oval ring — pure soft Contact Shadow, crimson ring only when targeted!)
+    // 3e. Players (8-direction 12-frame Flare heroes — ZERO yellow oval ring, pure Contact Shadow!)
     for (const plr of this.players) {
       const pos = worldToScreen(plr.x, plr.y);
       const sx = pos.sx;
@@ -606,6 +656,7 @@ export class GameRenderer {
       const depth = plr.x + plr.y + 0.05;
       const hitUntil = this.entityHitUntil.get(key) ?? 0;
       const isHit = hitUntil > now;
+      const dir8 = this.entityDirState.get(key)?.dir ?? (plr.facing >= 0 ? 5 : 7);
 
       if (!isSelf) {
         const vx = toViewportX(sx);
@@ -614,7 +665,7 @@ export class GameRenderer {
           priority: 3,
           minX: vx - 28 * z,
           maxX: vx + 28 * z,
-          minY: vy - 82 * z,
+          minY: vy - 84 * z,
           maxY: vy + 16 * z,
           depth,
           result: { type: 'player', player: plr },
@@ -636,70 +687,59 @@ export class GameRenderer {
         draw: () => {
           ctx.save();
 
-          // ONLY render lock-on ring when hovered or locked as target (NO yellow oval under self!)
           if (locked || hovered) {
             this.drawGroundRing(ctx, sx, sy + 3, 24, 'rgba(214, 38, 32, 0.9)', time, true);
           }
 
-          // Subtle Buff Auras
-          if (plr.buffs.hasteUntil > now) {
-            this.drawGroundRing(ctx, sx, sy + 3, 24, 'rgba(78, 176, 126, 0.45)', time * 1.4, false);
-          }
-          if (plr.buffs.atkUpUntil > now) {
-            this.drawGroundRing(ctx, sx, sy + 3, 26, 'rgba(218, 172, 68, 0.48)', -time, false);
+          if (plr.buffs.hasteUntil > now || plr.buffs.atkUpUntil > now) {
+            ctx.save();
+            ctx.translate(sx, sy + 3);
+            ctx.scale(1, 0.45);
+            const auraColor = plr.buffs.atkUpUntil > now ? 'rgba(218, 172, 68, 0.22)' : 'rgba(78, 176, 126, 0.22)';
+            const ag = ctx.createRadialGradient(0, 0, 2, 0, 0, 26);
+            ag.addColorStop(0, auraColor);
+            ag.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            ctx.fillStyle = ag;
+            ctx.beginPath();
+            ctx.arc(0, 0, 26, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
           }
           if (plr.buffs.defUpUntil > now) {
-            ctx.strokeStyle = 'rgba(104, 164, 224, 0.4)';
-            ctx.lineWidth = 1.6;
+            ctx.strokeStyle = 'rgba(104, 164, 224, 0.32)';
+            ctx.lineWidth = 1.4;
             ctx.beginPath();
             ctx.arc(sx, sy - 34, 28, 0, Math.PI * 2);
             ctx.stroke();
           }
 
-          // Smooth radial Contact Shadow
-          this.drawContactShadow(ctx, sx, sy + 3, 21, 9.5, plr.isDead ? 0.35 : 0.6);
+          this.drawContactShadow(ctx, sx, sy + 3, 22, 9.5, plr.isDead ? 0.35 : 0.6);
 
           if (sprite) {
             let frame: number;
             if (plr.isDead) {
               frame = this.pickAnimFrame(sprite.frames.death, time, 400);
             } else if (isHit) {
-              frame = this.pickAnimFrame(sprite.frames.hit, time, 120);
+              frame = this.pickAnimFrame(sprite.frames.hit, time, 110);
             } else if (plr.isAttacking) {
-              frame = this.pickAnimFrame(sprite.frames.attack, time, 90);
+              frame = this.pickAnimFrame(sprite.frames.attack, time, 88);
             } else if (plr.isMoving) {
-              frame = this.pickAnimFrame(sprite.frames.walk, time, 135);
+              frame = this.pickAnimFrame(sprite.frames.walk, time, 115);
             } else {
-              frame = this.pickAnimFrame(sprite.frames.idle, time, 540);
+              frame = this.pickAnimFrame(sprite.frames.idle, time, 480);
             }
 
             const shakeX = isHit && !plr.isDead ? Math.sin(time * 0.09) * 3.0 : 0;
-            const bob = plr.isDead
-              ? 0
-              : plr.isMoving
-                ? Math.abs(Math.sin(time * 0.017)) * 3.0
-                : Math.sin(time * 0.0038) * 0.9;
-
-            // If sprite sheet doesn't have a separate death pose yet (cols <= 3), gently tilt fallen hero
-            if (plr.isDead && sprite.spec.cols <= 3) {
-              ctx.save();
-              ctx.globalAlpha = 0.55;
-              ctx.translate(sx, sy);
-              ctx.rotate(plr.facing >= 0 ? -Math.PI * 0.42 : Math.PI * 0.42);
-              this.drawSpriteFrame(ctx, sprite, frame, 0, 0, plr.facing, 1);
-              ctx.restore();
-            } else {
-              this.drawSpriteFrame(ctx, sprite, frame, sx + shakeX, sy - bob, plr.facing, 1);
-            }
+            this.drawSpriteFrame(ctx, sprite, frame, dir8, sx + shakeX, sy, plr.facing, 1);
           }
 
           if (plr.buffs.stunUntil > now) {
-            this.drawStunStars(ctx, sx, sy - 78, time);
+            this.drawStunStars(ctx, sx, sy - 80, time);
           }
 
           const nameColor = getAlignmentColor(plr.alignment, plr.buffs.purpleUntil, now);
           const enchBadge = plr.weaponEnchant >= 7 ? ` [+${plr.weaponEnchant}]` : '';
-          this.drawEntityPlate(ctx, sx, sy - 84, {
+          this.drawEntityPlate(ctx, sx, sy - 86, {
             name: `${plr.name}${enchBadge}`,
             nameColor,
             hpRatio: plr.hp / Math.max(1, plr.maxHp),
@@ -767,7 +807,7 @@ export class GameRenderer {
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, this.viewW, this.viewH);
 
-    // 7. Local Streaming Radar Minimap (120 x 120 tiles centered on player)
+    // 7. Local Streaming Radar Minimap (100 x 100 tiles centered on player)
     this.renderMinimap(time, focusX, focusY);
   }
 
@@ -830,21 +870,24 @@ export class GameRenderer {
   private drawSpriteFrame(
     ctx: CanvasRenderingContext2D,
     sprite: LoadedSprite,
-    frameIndex: number,
+    frameCol: number,
+    dirRow: number,
     footX: number,
     footY: number,
-    facing: number,
+    fallbackFacing: number,
     scaleMult: number,
   ): void {
     const cols = Math.max(1, sprite.spec.cols);
-    const col = frameIndex % cols;
-    const row = Math.floor(frameIndex / cols);
+    const rows = Math.max(1, sprite.spec.rows);
+    const col = frameCol % cols;
+    const is8Dir = rows >= 8;
+    const row = is8Dir ? ((dirRow % 8) + 8) % 8 : Math.floor(frameCol / cols) % rows;
     const dw = sprite.drawW * scaleMult;
     const dh = sprite.drawH * scaleMult;
 
     ctx.save();
     ctx.translate(footX, footY);
-    if (facing < 0) ctx.scale(-1, 1);
+    if (!is8Dir && fallbackFacing < 0) ctx.scale(-1, 1);
     ctx.drawImage(
       sprite.img,
       col * sprite.cellW,

@@ -331,16 +331,17 @@ export class InventoryModal {
         pctx.ellipse(66, 136, 26, 9, 0, 0, Math.PI * 2);
         pctx.fill();
         if (sprite) {
-          const dh = 114;
+          const row = sprite.spec.rows >= 8 ? 5 : 0;
+          const dh = 136;
           const dw = Math.round((sprite.cellW / Math.max(1, sprite.cellH)) * dh);
           pctx.drawImage(
             sprite.img,
             0,
-            0,
+            row * sprite.cellH,
             sprite.cellW,
             sprite.cellH,
             66 - dw * sprite.spec.anchorX,
-            136 - dh * sprite.spec.anchorY,
+            138 - dh * sprite.spec.anchorY,
             dw,
             dh,
           );

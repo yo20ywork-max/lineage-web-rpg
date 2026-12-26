@@ -9,8 +9,8 @@ const CLASS_SPRITE_KEY: Record<ClassType, string> = {
 };
 
 /**
- * Lightweight preview helper backed by the new PNG sprite sheets in /assets/sprites/.
- * Used by LoginScreen character select / creation cards.
+ * Character preview renderer backed by 8-direction 3D pre-rendered Flare sprite sheets.
+ * Displays row 5 (heroic SE 3/4 front-right combat stance) in LoginScreen cards.
  */
 export class SpriteAtlas {
   drawCharacter(
@@ -25,22 +25,22 @@ export class SpriteAtlas {
       void assets.loadAll();
       return;
     }
-    const dh = 76;
+    const row = sprite.spec.rows >= 8 ? 5 : 0;
+    const dh = 94;
     const dw = Math.round((sprite.cellW / Math.max(1, sprite.cellH)) * dh);
-    // Soft shadow
     ctx.save();
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
     ctx.beginPath();
-    ctx.ellipse(sx, sy + 14, 20, 7, 0, 0, Math.PI * 2);
+    ctx.ellipse(sx, sy + 16, 20, 7, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.drawImage(
       sprite.img,
       0,
-      0,
+      row * sprite.cellH,
       sprite.cellW,
       sprite.cellH,
       sx - dw * sprite.spec.anchorX,
-      sy + 14 - dh * sprite.spec.anchorY,
+      sy + 16 - dh * sprite.spec.anchorY,
       dw,
       dh,
     );

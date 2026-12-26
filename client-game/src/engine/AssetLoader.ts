@@ -231,6 +231,12 @@ class AssetManager {
         );
       }
 
+      if (manifest.ui) {
+        for (const src of Object.values(manifest.ui)) {
+          jobs.push(loadImage(src).then(() => {}).catch(() => {}));
+        }
+      }
+
       await Promise.all(jobs);
       this.ready = true;
       for (const cb of this.listeners) cb();

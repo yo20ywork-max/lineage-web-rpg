@@ -23,8 +23,9 @@ const MAX_PROP_CHUNKS = 36;
 // Handcrafted Core Landmark Architecture across the 5 distinct zones around (10000, 10000)
 const HANDCRAFTED_PROPS: WorldPropPlacement[] = [
   // ==================== 1. 說話之島主城（安全區 9980..10020） ====================
-  // 中央哥德式噴泉廣場
+  // 中央哥德式噴泉廣場與空間傳送陣
   { id: 'cap_fountain', propKey: 'fountain_village', x: 10000, y: 9997.4, scaleMult: 1.1 },
+  { id: 'cap_tp_pad', propKey: 'teleporter_pad', x: 10000, y: 9992.95, scaleMult: 1.05 },
   { id: 'cap_brz_c1', propKey: 'brazier_fire', x: 9996.2, y: 9996.4 },
   { id: 'cap_brz_c2', propKey: 'brazier_fire', x: 10003.8, y: 9996.4 },
   { id: 'cap_brz_c3', propKey: 'brazier_fire', x: 9996.2, y: 10003.4 },

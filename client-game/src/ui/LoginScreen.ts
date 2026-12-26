@@ -2,17 +2,22 @@ import { collection, onSnapshot, query, where, type Unsubscribe } from 'firebase
 import {
   CLASSES,
   FIXED_LANDMARK_SPAWNS,
+  getDefaultHotbar,
+  getItemTemplate,
   MONSTERS,
   SKILLS,
   WORLD_NPCS,
   type CharacterDoc,
   type ClassType,
+  type InventoryItem,
   type MonsterState,
+  type PlayerPrivateState,
   type PlayerPublicState,
   type UserProfile,
 } from '@lineage/shared';
 import { assets } from '../engine/AssetLoader.js';
 import { GameRenderer } from '../engine/GameRenderer.js';
+import { getSvgIcon } from '../engine/ItemIcons.js';
 import { SpriteAtlas } from '../engine/SpriteAtlas.js';
 import {
   auth,
@@ -25,6 +30,8 @@ import {
   signInWithGoogle,
 } from '../firebase.js';
 import type { GameClient } from '../net/GameClient.js';
+import { InventoryModal } from './InventoryModal.js';
+import { WorldMapModal } from './WorldMapModal.js';
 
 export class LoginScreen {
   private container: HTMLElement;
@@ -47,6 +54,7 @@ export class LoginScreen {
   private charsUnsub: Unsubscribe | null = null;
   private assetUnsub: (() => void) | null = null;
   private previewRenderer: GameRenderer | null = null;
+  private scenicVfxTimer: number | null = null;
 
   constructor(
     container: HTMLElement,
@@ -132,11 +140,19 @@ export class LoginScreen {
     this.charsUnsub = null;
     this.assetUnsub?.();
     this.assetUnsub = null;
+    if (this.scenicVfxTimer) {
+      window.clearInterval(this.scenicVfxTimer);
+      this.scenicVfxTimer = null;
+    }
     this.previewRenderer?.stop();
     this.previewRenderer = null;
   }
 
   private render(): void {
+    if (this.scenicVfxTimer) {
+      window.clearInterval(this.scenicVfxTimer);
+      this.scenicVfxTimer = null;
+    }
     this.previewRenderer?.stop();
     this.previewRenderer = null;
 
@@ -151,22 +167,75 @@ export class LoginScreen {
     const standaloneUrl = getStandaloneUrl();
     const adminHref = window.location.port === '5173' ? 'http://localhost:5174/admin/' : '/admin/';
 
+    const knightHotbar = getDefaultHotbar('knight');
+    const hotbarHtml = knightHotbar
+      .map((slot) => {
+        if (slot.kind === 'skill') {
+          const sk = SKILLS[slot.refId];
+          return `<div class="hotbar-slot" title="[F${slot.slot}] ${sk?.name ?? slot.refId}"><span class="hotbar-key">F${slot.slot}</span>${sk ? getSvgIcon(sk.iconKey) : ''}</div>`;
+        }
+        const tpl = getItemTemplate(slot.refId);
+        return `<div class="hotbar-slot" title="[F${slot.slot}] ${tpl?.name ?? slot.refId}"><span class="hotbar-key">F${slot.slot}</span>${tpl ? getSvgIcon(tpl.iconKey) : ''}<span class="hotbar-qty">15</span></div>`;
+      })
+      .join('');
+
     this.container.innerHTML = `
       <div class="game-viewport">
         <canvas id="preview-canvas" style="position:absolute;inset:0;width:100%;height:100%;"></canvas>
+        <div style="position:absolute;top:14px;left:16px;z-index:45;display:${this.scenicOnly ? 'flex' : 'none'};gap:6px;flex-wrap:wrap;">
+          <button type="button" id="btn-scenic-village" class="medieval-btn ${this.scenicZone === 'village' ? 'primary' : ''}">說話之島主城</button>
+          <button type="button" id="btn-scenic-wild" class="medieval-btn ${this.scenicZone === 'wilderness' ? 'primary' : ''}">深淵祭壇戰鬥</button>
+          <button type="button" id="btn-scenic-inv" class="medieval-btn">行囊與衝裝 (I)</button>
+          <button type="button" id="btn-scenic-map" class="medieval-btn">世界地圖 (M)</button>
+          <button type="button" id="btn-scenic-back" class="medieval-btn primary">登入開始冒險</button>
+        </div>
         <div class="hud-top-right" style="z-index:45;display:${this.scenicOnly ? 'flex' : 'none'};">
           <div class="medieval-panel minimap-wrap">
             <canvas id="preview-minimap" width="152" height="152"></canvas>
           </div>
-          <div class="quick-menu-row">
-            <button type="button" id="btn-scenic-village" class="medieval-btn ${this.scenicZone === 'village' ? 'primary' : ''}">說話之島主城</button>
-            <button type="button" id="btn-scenic-wild" class="medieval-btn ${this.scenicZone === 'wilderness' ? 'primary' : ''}">深淵祭壇／死亡騎士</button>
-            <button type="button" id="btn-scenic-back" class="medieval-btn primary">登入開始冒險</button>
-          </div>
         </div>
         ${
           this.scenicOnly
-            ? ''
+            ? `
+          <div class="medieval-panel hud-bottom-center" style="z-index:30;">
+            <div class="bars-row">
+              <div class="stat-bar">
+                <div class="stat-bar-fill hp" style="width:84%;"></div>
+                <div class="stat-bar-text">HP 352 / 420</div>
+              </div>
+              <div class="stat-bar">
+                <div class="stat-bar-fill mp" style="width:72%;"></div>
+                <div class="stat-bar-text">MP 68 / 95</div>
+              </div>
+            </div>
+            <div class="stat-bar exp-bar">
+              <div class="stat-bar-fill exp" style="width:64%;"></div>
+              <div class="stat-bar-text">EXP 640 / 1000 (64.0%)</div>
+            </div>
+            <div class="hotbar-row">
+              <div class="hotbar-slots">${hotbarHtml}</div>
+              <div class="hud-controls-mini">
+                <div class="bronze-autopot-row">
+                  <button type="button" id="scenic-autopot-btn" class="bronze-switch active" role="switch" aria-checked="true">
+                    <span class="bronze-switch-track"><span class="bronze-switch-thumb"></span></span>
+                    <span class="bronze-switch-label">自動喝水</span>
+                  </button>
+                  <div class="bronze-slider" role="slider" aria-valuemin="20" aria-valuemax="90" aria-valuenow="60">
+                    <div class="bronze-slider-track"><div class="bronze-slider-fill" style="width:57%;"></div></div>
+                    <div class="bronze-slider-knob" style="left:57%;"></div>
+                  </div>
+                  <span class="bronze-pot-pct">60%</span>
+                </div>
+                <div style="display:flex;gap:5px;">
+                  <button class="medieval-btn" style="padding:3px 8px;font-size:11px;flex:1;">PVP：關閉</button>
+                  <button class="medieval-btn" style="padding:3px 8px;font-size:11px;">出城尋怪</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="scenic-inv-modal" class="modal-overlay"></div>
+          <div id="scenic-map-modal" class="modal-overlay"></div>
+        `
             : `
         <div class="auth-backdrop" style="background:radial-gradient(circle at 50% 45%, rgba(16,13,10,0.42) 0%, rgba(6,5,4,0.82) 82%);">
           <div class="medieval-panel auth-card">
@@ -353,25 +422,27 @@ export class LoginScreen {
               },
             ];
 
+      const scenicSelf: PlayerPrivateState = {
+        ...showcaseHeroes[0],
+        ownerId: '',
+        exp: 640,
+        expToNext: 1000,
+        gold: 18500,
+        atk: 54,
+        def: 38,
+        attackRange: 1.9,
+        attackSpeedMs: 850,
+        autoPotionEnabled: true,
+        autoPotionThreshold: 60,
+        hotbar: getDefaultHotbar(showcaseHeroes[0].classType),
+        skillCooldowns: {},
+        x: camAnchor.x,
+        y: camAnchor.y,
+      };
+
       this.previewRenderer = new GameRenderer(previewCanvas, previewMini);
       this.previewRenderer.setState({
-        self: {
-          ...showcaseHeroes[0],
-          ownerId: '',
-          exp: 0,
-          expToNext: 100,
-          gold: 0,
-          atk: 0,
-          def: 0,
-          attackRange: 1.9,
-          attackSpeedMs: 850,
-          autoPotionEnabled: true,
-          autoPotionThreshold: 60,
-          hotbar: [],
-          skillCooldowns: {},
-          x: camAnchor.x,
-          y: camAnchor.y,
-        },
+        self: scenicSelf,
         npcs: WORLD_NPCS,
         players: showcaseHeroes,
         monsters: scenicMonsters,
@@ -379,10 +450,67 @@ export class LoginScreen {
       });
       if (this.scenicZone === 'wilderness') {
         this.previewRenderer.setLockedTarget('monster', 'boss_death_knight_main');
+        // Showcase live metallic sword slash & impact VFX against Death Knight Boss
+        const fireCombatFx = () => {
+          this.previewRenderer?.pushCombatEvent({
+            id: `scenic_${Date.now()}`,
+            attackerType: 'player',
+            attackerId: showcaseHeroes[0].id,
+            targetType: 'monster',
+            targetId: 'boss_death_knight_main',
+            fromX: 10218.2,
+            fromY: 10220.4,
+            x: 10220,
+            y: 10220,
+            damage: 148,
+            isCrit: true,
+            vfxType: 'slash',
+            text: '-148',
+            color: '#facc15',
+          });
+        };
+        fireCombatFx();
+        this.scenicVfxTimer = window.setInterval(fireCombatFx, 1100);
       }
       this.previewRenderer.start();
 
       if (this.scenicOnly) {
+        const scenicInvOverlay = document.getElementById('scenic-inv-modal');
+        const scenicMapOverlay = document.getElementById('scenic-map-modal');
+        const scenicInventory: InventoryItem[] = [
+          { id: 'sc_wpn', characterId: 'sc', itemTemplateId: 'wpn_damascus', quantity: 1, enchantLevel: 7, isEquipped: true, equipSlot: 'weapon' },
+          { id: 'sc_arm', characterId: 'sc', itemTemplateId: 'arm_iron_plate', quantity: 1, enchantLevel: 5, isEquipped: true, equipSlot: 'armor' },
+          { id: 'sc_hlm', characterId: 'sc', itemTemplateId: 'helm_iron', quantity: 1, enchantLevel: 4, isEquipped: true, equipSlot: 'helmet' },
+          { id: 'sc_shd', characterId: 'sc', itemTemplateId: 'shd_tower', quantity: 1, enchantLevel: 4, isEquipped: true, equipSlot: 'shield' },
+          { id: 'sc_pot1', characterId: 'sc', itemTemplateId: 'pot_red', quantity: 25, enchantLevel: 0, isEquipped: false, equipSlot: null },
+          { id: 'sc_pot2', characterId: 'sc', itemTemplateId: 'pot_orange', quantity: 12, enchantLevel: 0, isEquipped: false, equipSlot: null },
+          { id: 'sc_pot3', characterId: 'sc', itemTemplateId: 'pot_green', quantity: 10, enchantLevel: 0, isEquipped: false, equipSlot: null },
+          { id: 'sc_ret', characterId: 'sc', itemTemplateId: 'scr_return', quantity: 5, enchantLevel: 0, isEquipped: false, equipSlot: null },
+          { id: 'sc_sw', characterId: 'sc', itemTemplateId: 'scr_weapon', quantity: 6, enchantLevel: 0, isEquipped: false, equipSlot: null },
+          { id: 'sc_sa', characterId: 'sc', itemTemplateId: 'scr_armor', quantity: 4, enchantLevel: 0, isEquipped: false, equipSlot: null },
+          { id: 'sc_dk', characterId: 'sc', itemTemplateId: 'wpn_dk_flameblade', quantity: 1, enchantLevel: 8, isEquipped: false, equipSlot: null },
+        ];
+
+        const scenicInvModal = scenicInvOverlay
+          ? new InventoryModal(scenicInvOverlay, {
+              onEquip: () => {},
+              onUseItem: () => {},
+              onEnchant: () => {},
+            })
+          : null;
+        scenicInvModal?.updateData(scenicSelf, scenicInventory, { expRate: 1, dropRate: 1, enchantBaseSuccessRate: 33 });
+
+        const scenicMapModal = scenicMapOverlay ? new WorldMapModal(scenicMapOverlay) : null;
+        scenicMapModal?.updateSelf(scenicSelf);
+
+        this.container.querySelector('#btn-scenic-inv')?.addEventListener('click', () => scenicInvModal?.toggle());
+        this.container.querySelector('#btn-scenic-map')?.addEventListener('click', () => scenicMapModal?.toggle());
+        this.container.querySelector('#scenic-autopot-btn')?.addEventListener('click', (e) => {
+          const btn = e.currentTarget as HTMLButtonElement;
+          const active = btn.classList.toggle('active');
+          btn.setAttribute('aria-checked', active ? 'true' : 'false');
+        });
+
         previewCanvas.addEventListener('mousedown', (e) => {
           const hit = this.previewRenderer?.hitTest(e.clientX, e.clientY);
           if (hit?.type === 'floor') {
