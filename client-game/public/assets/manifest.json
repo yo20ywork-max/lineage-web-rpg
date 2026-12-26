@@ -1,0 +1,270 @@
+{
+  "version": 2,
+  "terrain": {
+    "grass_moss": {
+      "src": "/assets/terrain/grass_moss.png",
+      "size": 256
+    },
+    "grass_wild": {
+      "src": "/assets/terrain/grass_wild.png",
+      "size": 256
+    },
+    "stone_village": {
+      "src": "/assets/terrain/stone_village.png",
+      "size": 256
+    },
+    "dirt_road": {
+      "src": "/assets/terrain/dirt_road.png",
+      "size": 256
+    },
+    "water_dark": {
+      "src": "/assets/terrain/water_dark.png",
+      "size": 256
+    }
+  },
+  "decals": {
+    "weeds": {
+      "src": "/assets/terrain/decal_weeds.png",
+      "renderWidth": 56
+    },
+    "cracks": {
+      "src": "/assets/terrain/decal_cracks.png",
+      "renderWidth": 62
+    },
+    "pebbles": {
+      "src": "/assets/terrain/decal_pebbles.png",
+      "renderWidth": 52
+    },
+    "blood_rune": {
+      "src": "/assets/terrain/decal_blood_rune.png",
+      "renderWidth": 84
+    }
+  },
+  "props": {
+    "house_medieval": {
+      "src": "/assets/props/house_medieval.png",
+      "renderWidth": 296,
+      "anchorX": 0.5,
+      "anchorY": 0.84,
+      "occludesPlayer": true
+    },
+    "blacksmith_shop": {
+      "src": "/assets/props/blacksmith_shop.png",
+      "renderWidth": 292,
+      "anchorX": 0.5,
+      "anchorY": 0.84,
+      "occludesPlayer": true
+    },
+    "wall_gothic": {
+      "src": "/assets/props/wall_gothic.png",
+      "renderWidth": 106,
+      "anchorX": 0.5,
+      "anchorY": 0.82,
+      "occludesPlayer": true
+    },
+    "gate_pillar": {
+      "src": "/assets/props/gate_pillar.png",
+      "renderHeight": 152,
+      "anchorX": 0.5,
+      "anchorY": 0.88,
+      "occludesPlayer": true
+    },
+    "fountain_village": {
+      "src": "/assets/props/fountain_village.png",
+      "renderWidth": 196,
+      "anchorX": 0.5,
+      "anchorY": 0.78,
+      "occludesPlayer": true
+    },
+    "brazier_fire": {
+      "src": "/assets/props/brazier_fire.png",
+      "renderHeight": 76,
+      "anchorX": 0.5,
+      "anchorY": 0.88,
+      "occludesPlayer": false,
+      "light": {
+        "color": "#ff8c2b",
+        "radius": 130,
+        "intensity": 0.42
+      }
+    },
+    "tree_pine": {
+      "src": "/assets/props/tree_pine.png",
+      "renderHeight": 196,
+      "anchorX": 0.5,
+      "anchorY": 0.9,
+      "occludesPlayer": true
+    },
+    "tree_dead": {
+      "src": "/assets/props/tree_dead.png",
+      "renderHeight": 182,
+      "anchorX": 0.5,
+      "anchorY": 0.9,
+      "occludesPlayer": true
+    },
+    "ruin_pillar": {
+      "src": "/assets/props/ruin_pillar.png",
+      "renderHeight": 154,
+      "anchorX": 0.5,
+      "anchorY": 0.88,
+      "occludesPlayer": true
+    },
+    "gravestone": {
+      "src": "/assets/props/gravestone.png",
+      "renderHeight": 68,
+      "anchorX": 0.5,
+      "anchorY": 0.86,
+      "occludesPlayer": false
+    }
+  },
+  "sprites": {
+    "hero_royal": {
+      "src": "/assets/sprites/hero_royal.png",
+      "cols": 3,
+      "rows": 1,
+      "renderHeight": 82,
+      "anchorX": 0.5,
+      "anchorY": 0.9,
+      "animations": {
+        "idle": 0,
+        "walk": 1,
+        "attack": 2
+      }
+    },
+    "hero_knight": {
+      "src": "/assets/sprites/hero_knight.png",
+      "cols": 3,
+      "rows": 1,
+      "renderHeight": 84,
+      "anchorX": 0.5,
+      "anchorY": 0.9,
+      "animations": {
+        "idle": 0,
+        "walk": 1,
+        "attack": 2
+      }
+    },
+    "hero_elf": {
+      "src": "/assets/sprites/hero_elf.png",
+      "cols": 3,
+      "rows": 1,
+      "renderHeight": 80,
+      "anchorX": 0.5,
+      "anchorY": 0.9,
+      "animations": {
+        "idle": 0,
+        "walk": 1,
+        "attack": 2
+      }
+    },
+    "hero_wizard": {
+      "src": "/assets/sprites/hero_wizard.png",
+      "cols": 3,
+      "rows": 1,
+      "renderHeight": 82,
+      "anchorX": 0.5,
+      "anchorY": 0.9,
+      "animations": {
+        "idle": 0,
+        "walk": 1,
+        "attack": 2
+      }
+    },
+    "mob_slime": {
+      "src": "/assets/sprites/mob_slime.png",
+      "cols": 3,
+      "rows": 1,
+      "renderHeight": 50,
+      "anchorX": 0.5,
+      "anchorY": 0.88,
+      "animations": {
+        "idle": 0,
+        "walk": 1,
+        "attack": 2
+      }
+    },
+    "mob_orc": {
+      "src": "/assets/sprites/mob_orc.png",
+      "cols": 3,
+      "rows": 1,
+      "renderHeight": 86,
+      "anchorX": 0.5,
+      "anchorY": 0.9,
+      "animations": {
+        "idle": 0,
+        "walk": 1,
+        "attack": 2
+      }
+    },
+    "mob_skeleton": {
+      "src": "/assets/sprites/mob_skeleton.png",
+      "cols": 3,
+      "rows": 1,
+      "renderHeight": 82,
+      "anchorX": 0.5,
+      "anchorY": 0.9,
+      "animations": {
+        "idle": 0,
+        "walk": 1,
+        "attack": 2
+      }
+    },
+    "boss_death_knight": {
+      "src": "/assets/sprites/boss_death_knight.png",
+      "cols": 3,
+      "rows": 1,
+      "renderHeight": 138,
+      "anchorX": 0.5,
+      "anchorY": 0.9,
+      "animations": {
+        "idle": 0,
+        "walk": 1,
+        "attack": 2
+      }
+    },
+    "npc_pandora": {
+      "src": "/assets/sprites/npc_pandora.png",
+      "cols": 1,
+      "rows": 1,
+      "renderHeight": 80,
+      "anchorX": 0.5,
+      "anchorY": 0.9,
+      "animations": {
+        "idle": 0,
+        "walk": 0,
+        "attack": 0
+      }
+    },
+    "npc_gunther": {
+      "src": "/assets/sprites/npc_gunther.png",
+      "cols": 1,
+      "rows": 1,
+      "renderHeight": 82,
+      "anchorX": 0.5,
+      "anchorY": 0.9,
+      "animations": {
+        "idle": 0,
+        "walk": 0,
+        "attack": 0
+      }
+    }
+  },
+  "ui": {
+    "panel_stone_bg": "/assets/ui/panel_stone_bg.png",
+    "bronze_border": "/assets/ui/bronze_border.png",
+    "icon_pot_red": "/assets/ui/icon_pot_red.png",
+    "icon_pot_orange": "/assets/ui/icon_pot_orange.png",
+    "icon_pot_green": "/assets/ui/icon_pot_green.png",
+    "icon_scr_return": "/assets/ui/icon_scr_return.png",
+    "icon_scr_weapon": "/assets/ui/icon_scr_weapon.png",
+    "icon_scr_armor": "/assets/ui/icon_scr_armor.png",
+    "icon_sword": "/assets/ui/icon_sword.png",
+    "icon_flameblade": "/assets/ui/icon_flameblade.png",
+    "icon_bow": "/assets/ui/icon_bow.png",
+    "icon_staff": "/assets/ui/icon_staff.png",
+    "icon_armor": "/assets/ui/icon_armor.png",
+    "icon_dk_armor": "/assets/ui/icon_dk_armor.png",
+    "icon_helmet": "/assets/ui/icon_helmet.png",
+    "icon_shield": "/assets/ui/icon_shield.png"
+  }
+}

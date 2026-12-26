@@ -11,6 +11,15 @@ interface FloatingText {
   durationMs: number;
 }
 
+interface Spark {
+  dx: number;
+  dy: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+}
+
 interface ActiveVfx {
   type: VfxType;
   fromX: number;
@@ -19,6 +28,24 @@ interface ActiveVfx {
   y: number;
   createdAt: number;
   durationMs: number;
+  sparks: Spark[];
+}
+
+function makeSparks(count: number, colors: string[], speed = 55): Spark[] {
+  const arr: Spark[] = [];
+  for (let i = 0; i < count; i++) {
+    const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+    const spd = speed * (0.45 + Math.random() * 0.75);
+    arr.push({
+      dx: (Math.random() - 0.5) * 8,
+      dy: (Math.random() - 0.5) * 8,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - 20,
+      size: 1.5 + Math.random() * 2.4,
+      color: colors[i % colors.length],
+    });
+  }
+  return arr;
 }
 
 export class VfxManager {
@@ -29,21 +56,44 @@ export class VfxManager {
     const now = Date.now();
     if (evt.text) {
       this.texts.push({
-        x: evt.x + (Math.random() - 0.5) * 0.3,
+        x: evt.x + (Math.random() - 0.5) * 0.25,
         y: evt.y,
         text: evt.text,
-        color: evt.color ?? '#f8fafc',
+        color: evt.color ?? '#f2e8d5',
         isCrit: Boolean(evt.isCrit),
         createdAt: now,
-        durationMs: evt.vfxType === 'level_up' || evt.vfxType === 'enchant_success' || evt.vfxType === 'enchant_fail' ? 1600 : 1050,
+        durationMs:
+          evt.vfxType === 'level_up' || evt.vfxType === 'enchant_success' || evt.vfxType === 'enchant_fail'
+            ? 1650
+            : 1100,
       });
     }
 
     if (evt.vfxType) {
       let duration = 420;
-      if (evt.vfxType === 'fireball') duration = 560;
-      else if (evt.vfxType === 'level_up' || evt.vfxType === 'enchant_success' || evt.vfxType === 'enchant_fail') duration = 900;
-      else if (evt.vfxType === 'heal' || evt.vfxType === 'stun' || evt.vfxType === 'return_scroll') duration = 620;
+      let sparks: Spark[] = [];
+      if (evt.vfxType === 'fireball') {
+        duration = 640;
+        sparks = makeSparks(18, ['#ff6a1a', '#ffb84d', '#b82414'], 82);
+      } else if (evt.vfxType === 'slash') {
+        duration = 320;
+        sparks = makeSparks(7, ['#d8e2ee', '#e8c474'], 46);
+      } else if (evt.vfxType === 'stun') {
+        duration = 620;
+        sparks = makeSparks(12, ['#7ec8ff', '#e8f4ff', '#d4b464'], 62);
+      } else if (evt.vfxType === 'enchant_success' || evt.vfxType === 'level_up') {
+        duration = 950;
+        sparks = makeSparks(20, ['#f2cb6c', '#fff3c4', '#c88a2e'], 68);
+      } else if (evt.vfxType === 'enchant_fail') {
+        duration = 900;
+        sparks = makeSparks(22, ['#c82820', '#ff6444', '#5c1210'], 85);
+      } else if (evt.vfxType === 'heal') {
+        duration = 680;
+        sparks = makeSparks(14, ['#9ee69a', '#f2e088'], 42);
+      } else if (evt.vfxType === 'return_scroll') {
+        duration = 650;
+        sparks = makeSparks(14, ['#6ea8ec', '#c2dcff'], 48);
+      }
 
       this.effects.push({
         type: evt.vfxType,
@@ -53,15 +103,34 @@ export class VfxManager {
         y: evt.y,
         createdAt: now,
         durationMs: duration,
+        sparks,
       });
     }
+  }
+
+  /** Returns active dynamic lights from spell impacts for the additive lighting pass */
+  getDynamicLights(now: number): Array<{ x: number; y: number; color: string; radius: number; alpha: number }> {
+    const lights: Array<{ x: number; y: number; color: string; radius: number; alpha: number }> = [];
+    for (const fx of this.effects) {
+      const p = (now - fx.createdAt) / fx.durationMs;
+      if (p < 0 || p >= 1) continue;
+      if (fx.type === 'fireball') {
+        lights.push({ x: fx.x, y: fx.y, color: '#ff6418', radius: 135 * (0.6 + p * 0.6), alpha: (1 - p) * 0.65 });
+      } else if (fx.type === 'heal' || fx.type === 'level_up' || fx.type === 'enchant_success') {
+        lights.push({ x: fx.x, y: fx.y, color: '#f2c864', radius: 110, alpha: (1 - p) * 0.55 });
+      } else if (fx.type === 'stun') {
+        lights.push({ x: fx.x, y: fx.y, color: '#58b4ff', radius: 95, alpha: (1 - p) * 0.55 });
+      } else if (fx.type === 'enchant_fail') {
+        lights.push({ x: fx.x, y: fx.y, color: '#d92820', radius: 115, alpha: (1 - p) * 0.6 });
+      }
+    }
+    return lights;
   }
 
   render(ctx: CanvasRenderingContext2D, camX: number, camY: number, viewW: number, viewH: number, now: number): void {
     const ox = viewW / 2 - camX;
     const oy = viewH / 2 - camY;
 
-    // Render animated VFX
     this.effects = this.effects.filter((fx) => now - fx.createdAt < fx.durationMs);
     for (const fx of this.effects) {
       const p = (now - fx.createdAt) / fx.durationMs;
@@ -70,114 +139,165 @@ export class VfxManager {
       const tx = to.sx + ox;
       const ty = to.sy + oy;
       const fxX = from.sx + ox;
-      const fxY = from.sy + oy - 18;
+      const fxY = from.sy + oy - 24;
 
       ctx.save();
       if (fx.type === 'slash') {
-        ctx.strokeStyle = `rgba(255, 255, 255, ${1 - p})`;
-        ctx.lineWidth = 3;
+        // Curved metallic sword-arc trail
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.strokeStyle = `rgba(218, 228, 240, ${(1 - p) * 0.85})`;
+        ctx.lineWidth = 4.5 * (1 - p * 0.5);
         ctx.beginPath();
-        ctx.arc(tx, ty - 14, 16 + p * 8, -Math.PI * 0.7, Math.PI * 0.25);
+        ctx.arc(tx, ty - 18, 20 + p * 10, -Math.PI * 0.82, Math.PI * 0.2);
+        ctx.stroke();
+        ctx.strokeStyle = `rgba(220, 178, 92, ${(1 - p) * 0.5})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(tx, ty - 18, 15 + p * 8, -Math.PI * 0.72, Math.PI * 0.14);
         ctx.stroke();
       } else if (fx.type === 'arrow' || fx.type === 'triple_arrow') {
         const count = fx.type === 'triple_arrow' ? 3 : 1;
+        ctx.globalCompositeOperation = 'lighter';
         for (let i = 0; i < count; i++) {
-          const offset = (i - (count - 1) / 2) * 8;
-          const prog = Math.min(1, p * 1.4 - i * 0.12);
+          const offset = (i - (count - 1) / 2) * 9;
+          const prog = Math.min(1, p * 1.45 - i * 0.12);
           if (prog < 0) continue;
           const cx = fxX + (tx - fxX) * prog;
-          const cy = fxY + (ty - 16 - fxY) * prog + offset;
-          ctx.strokeStyle = fx.type === 'triple_arrow' ? '#4ade80' : '#fef08a';
+          const cy = fxY + (ty - 20 - fxY) * prog + offset;
+          const tailX = cx - (tx - fxX) * 0.18;
+          const tailY = cy - (ty - 20 - fxY) * 0.18;
+          ctx.strokeStyle = fx.type === 'triple_arrow' ? 'rgba(134, 214, 146, 0.92)' : 'rgba(226, 204, 144, 0.9)';
           ctx.lineWidth = 2.6;
           ctx.beginPath();
-          ctx.moveTo(cx - (tx - fxX) * 0.14, cy - (ty - 16 - fxY) * 0.14);
+          ctx.moveTo(tailX, tailY);
           ctx.lineTo(cx, cy);
           ctx.stroke();
         }
       } else if (fx.type === 'fireball') {
-        if (p < 0.45) {
-          const prog = p / 0.45;
+        ctx.globalCompositeOperation = 'lighter';
+        if (p < 0.42) {
+          const prog = p / 0.42;
           const cx = fxX + (tx - fxX) * prog;
-          const cy = fxY + (ty - 14 - fxY) * prog;
-          ctx.fillStyle = '#f97316';
-          ctx.shadowColor = '#ef4444';
-          ctx.shadowBlur = 14;
+          const cy = fxY + (ty - 16 - fxY) * prog;
+          const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, 18);
+          g.addColorStop(0, '#fff2b0');
+          g.addColorStop(0.45, '#ff7a1c');
+          g.addColorStop(1, 'rgba(180, 28, 12, 0)');
+          ctx.fillStyle = g;
           ctx.beginPath();
-          ctx.arc(cx, cy, 9, 0, Math.PI * 2);
+          ctx.arc(cx, cy, 18, 0, Math.PI * 2);
           ctx.fill();
         } else {
-          const ep = (p - 0.45) / 0.55;
-          const radius = 14 + ep * 75;
-          ctx.fillStyle = `rgba(234, 88, 12, ${(1 - ep) * 0.5})`;
-          ctx.strokeStyle = `rgba(254, 240, 138, ${1 - ep})`;
-          ctx.lineWidth = 3;
+          const ep = (p - 0.42) / 0.58;
+          const radius = 16 + ep * 82;
+          const g = ctx.createRadialGradient(tx, ty + 6, 4, tx, ty + 6, radius);
+          g.addColorStop(0, `rgba(255, 224, 128, ${(1 - ep) * 0.85})`);
+          g.addColorStop(0.45, `rgba(232, 86, 20, ${(1 - ep) * 0.65})`);
+          g.addColorStop(1, 'rgba(110, 18, 10, 0)');
+          ctx.fillStyle = g;
           ctx.beginPath();
-          ctx.ellipse(tx, ty + 8, radius, radius * 0.52, 0, 0, Math.PI * 2);
+          ctx.ellipse(tx, ty + 6, radius, radius * 0.52, 0, 0, Math.PI * 2);
           ctx.fill();
+          ctx.strokeStyle = `rgba(255, 192, 92, ${(1 - ep) * 0.75})`;
+          ctx.lineWidth = 2;
           ctx.stroke();
         }
       } else if (fx.type === 'heal' || fx.type === 'level_up') {
-        const grad = ctx.createLinearGradient(tx, ty - 70, tx, ty + 16);
-        grad.addColorStop(0, `rgba(254, 240, 138, 0)`);
-        grad.addColorStop(0.5, fx.type === 'level_up' ? `rgba(250, 204, 21, ${(1 - p) * 0.75})` : `rgba(74, 222, 128, ${(1 - p) * 0.65})`);
-        grad.addColorStop(1, `rgba(254, 240, 138, 0)`);
+        ctx.globalCompositeOperation = 'lighter';
+        const grad = ctx.createLinearGradient(tx, ty - 95, tx, ty + 16);
+        grad.addColorStop(0, 'rgba(242, 212, 122, 0)');
+        grad.addColorStop(
+          0.55,
+          fx.type === 'level_up'
+            ? `rgba(238, 192, 76, ${(1 - p) * 0.72})`
+            : `rgba(128, 212, 134, ${(1 - p) * 0.58})`,
+        );
+        grad.addColorStop(1, 'rgba(242, 212, 122, 0)');
         ctx.fillStyle = grad;
-        ctx.fillRect(tx - 18, ty - 75, 36, 92);
+        ctx.fillRect(tx - 20, ty - 95, 40, 112);
       } else if (fx.type === 'stun') {
-        ctx.strokeStyle = `rgba(56, 189, 248, ${1 - p})`;
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.strokeStyle = `rgba(114, 196, 255, ${(1 - p) * 0.95})`;
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.moveTo(tx - 6, ty - 65);
-        ctx.lineTo(tx + 8, ty - 40);
-        ctx.lineTo(tx - 4, ty - 34);
-        ctx.lineTo(tx + 4, ty - 8);
+        ctx.moveTo(tx - 8, ty - 86);
+        ctx.lineTo(tx + 9, ty - 54);
+        ctx.lineTo(tx - 5, ty - 42);
+        ctx.lineTo(tx + 5, ty - 10);
+        ctx.stroke();
+        ctx.strokeStyle = `rgba(114, 196, 255, ${(1 - p) * 0.5})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(tx, ty + 6, 18 + p * 26, 9 + p * 13, 0, 0, Math.PI * 2);
         ctx.stroke();
       } else if (fx.type === 'true_target') {
-        ctx.strokeStyle = `rgba(250, 204, 21, ${1 - p})`;
-        ctx.lineWidth = 2.4;
+        ctx.strokeStyle = `rgba(220, 172, 68, ${(1 - p) * 0.9})`;
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
-        ctx.arc(tx, ty - 18, 22 * (1 - p * 0.4), 0, Math.PI * 2);
+        ctx.arc(tx, ty - 24, 24 * (1 - p * 0.35), 0, Math.PI * 2);
         ctx.stroke();
       } else if (fx.type === 'enchant_success' || fx.type === 'enchant_fail') {
+        ctx.globalCompositeOperation = 'lighter';
         const isOk = fx.type === 'enchant_success';
-        const r = 10 + p * 60;
-        ctx.strokeStyle = isOk ? `rgba(250, 204, 21, ${1 - p})` : `rgba(239, 68, 68, ${1 - p})`;
+        const r = 12 + p * 66;
+        ctx.strokeStyle = isOk ? `rgba(238, 196, 86, ${1 - p})` : `rgba(218, 48, 38, ${1 - p})`;
         ctx.lineWidth = 3.5;
         ctx.beginPath();
-        ctx.arc(tx, ty - 16, r, 0, Math.PI * 2);
+        ctx.arc(tx, ty - 20, r, 0, Math.PI * 2);
         ctx.stroke();
-      } else if (fx.type === 'return_scroll' || fx.type === 'buff_atk' || fx.type === 'buff_def' || fx.type === 'buff_haste') {
+      } else if (
+        fx.type === 'return_scroll' ||
+        fx.type === 'buff_atk' ||
+        fx.type === 'buff_def' ||
+        fx.type === 'buff_haste'
+      ) {
+        ctx.globalCompositeOperation = 'lighter';
         const color =
           fx.type === 'return_scroll'
-            ? '96, 165, 250'
+            ? '92, 152, 232'
             : fx.type === 'buff_haste'
-              ? '52, 211, 153'
+              ? '72, 188, 134'
               : fx.type === 'buff_def'
-                ? '56, 189, 248'
-                : '250, 204, 21';
-        ctx.strokeStyle = `rgba(${color}, ${1 - p})`;
-        ctx.lineWidth = 2.5;
+                ? '96, 162, 224'
+                : '226, 178, 74';
+        ctx.strokeStyle = `rgba(${color}, ${(1 - p) * 0.85})`;
+        ctx.lineWidth = 2.4;
         ctx.beginPath();
-        ctx.ellipse(tx, ty + 6 - p * 36, 20 + p * 12, 10 + p * 6, 0, 0, Math.PI * 2);
+        ctx.ellipse(tx, ty + 8 - p * 44, 22 + p * 12, 11 + p * 6, 0, 0, Math.PI * 2);
         ctx.stroke();
+      }
+
+      // Render ember / spark particles
+      if (fx.sparks.length > 0) {
+        ctx.globalCompositeOperation = 'lighter';
+        for (const sp of fx.sparks) {
+          const sx = tx + sp.dx + sp.vx * p;
+          const sy = ty - 16 + sp.dy + sp.vy * p + 42 * p * p;
+          ctx.globalAlpha = Math.max(0, 1 - p);
+          ctx.fillStyle = sp.color;
+          ctx.beginPath();
+          ctx.arc(sx, sy, sp.size * (1 - p * 0.4), 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.restore();
     }
 
-    // Render floating combat/EXP text
+    // Floating gothic combat numbers
     this.texts = this.texts.filter((t) => now - t.createdAt < t.durationMs);
     for (const t of this.texts) {
       const p = (now - t.createdAt) / t.durationMs;
       const pos = worldToScreen(t.x, t.y);
       const sx = pos.sx + ox;
-      const sy = pos.sy + oy - 38 - p * 38;
+      const sy = pos.sy + oy - 48 - p * 42;
 
       ctx.save();
-      ctx.globalAlpha = Math.max(0, 1 - p * 0.9);
-      ctx.font = t.isCrit ? 'bold 17px sans-serif' : 'bold 14px sans-serif';
+      ctx.globalAlpha = Math.max(0, 1 - p * 0.88);
+      ctx.font = t.isCrit ? 'bold 18px "Noto Serif TC", Georgia, serif' : 'bold 14px "Noto Serif TC", Georgia, serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#000';
-      ctx.fillText(t.text, sx + 1, sy + 1);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+      ctx.strokeText(t.text, sx, sy);
       ctx.fillStyle = t.color;
       ctx.fillText(t.text, sx, sy);
       ctx.restore();

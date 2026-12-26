@@ -15,6 +15,7 @@ import {
   type ServerConfig,
   type UserProfile,
 } from '@lineage/shared';
+import { assets } from './engine/AssetLoader.js';
 import { GameRenderer } from './engine/GameRenderer.js';
 import { getSvgIcon } from './engine/ItemIcons.js';
 import { GameClient } from './net/GameClient.js';
@@ -22,6 +23,7 @@ import { InventoryModal } from './ui/InventoryModal.js';
 import { LoginScreen } from './ui/LoginScreen.js';
 import { ShopModal } from './ui/ShopModal.js';
 
+void assets.loadAll();
 const appRoot = document.getElementById('app')!;
 const client = new GameClient();
 
@@ -179,8 +181,10 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     if (hit.type === 'npc') {
       shopModal.open(hit.npc);
     } else if (hit.type === 'monster') {
+      renderer.setLockedTarget('monster', hit.monster.id);
       socket.emit('player:attack', { targetType: 'monster', targetId: hit.monster.id });
     } else if (hit.type === 'player') {
+      renderer.setLockedTarget('player', hit.player.id);
       socket.emit('player:attack', { targetType: 'player', targetId: hit.player.id });
     } else if (hit.type === 'ground_item') {
       socket.emit('player:pickup', { groundItemId: hit.item.id });
