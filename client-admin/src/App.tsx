@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { doc, onSnapshot, type Unsubscribe } from 'firebase/firestore';
+import type { Unsubscribe } from 'firebase/firestore';
 import type {
   AdminDashboardMetrics,
   AdminPlayerSummary,
@@ -22,12 +22,9 @@ import { OperationsPanel } from './components/OperationsPanel';
 import { PlayersPanel } from './components/PlayersPanel';
 import {
   auth,
-  db,
   getStandaloneUrl,
-  handleFirestoreError,
   isEmbeddedPreview,
   onAuthStateChanged,
-  OperationType,
   signInWithGoogle,
 } from './firebase';
 import { adminApi } from './services/adminApi';
@@ -68,26 +65,7 @@ export function App() {
       await fbUser.getIdToken(true);
       const verified = await adminApi.verifyGm();
       setGmUser(verified);
-
-      const unsubSnap = onSnapshot(
-        doc(db, 'users', fbUser.uid),
-        (snap) => {
-          if (snap.exists()) {
-            const data = snap.data() as UserProfile;
-            if (data.role === 'gm' && !data.isBanned) {
-              setGmUser(data);
-            }
-          }
-        },
-        (err) => {
-          try {
-            handleFirestoreError(err, OperationType.GET, `users/${fbUser.uid}`);
-          } catch {
-            // Logged in structured FirestoreErrorInfo JSON format
-          }
-        },
-      );
-      setProfileUnsub?.(unsubSnap);
+      setProfileUnsub?.(null);
     } catch (err) {
       setGmUser(null);
       setLoginErr(err instanceof Error ? err.message : '此 Google 帳號不具王國中樞管理員權限。');

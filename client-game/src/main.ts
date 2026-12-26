@@ -65,7 +65,8 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     <div class="game-viewport">
       <canvas id="game-canvas"></canvas>
 
-      <!-- Top Marquee Announcement -->
+      <!-- Top Marquee Announcement & Subtle Reconnect Banner -->
+      <div id="reconnect-banner" class="reconnect-banner"><span class="reconnect-dot"></span><span id="reconnect-text">重新連線中…</span></div>
       <div id="announcement-bar" class="announcement-bar"></div>
       <div id="gm-toast" class="gm-toast"></div>
 
@@ -225,7 +226,9 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
   document.getElementById('btn-open-inv')?.addEventListener('click', () => invModal.toggle());
   document.getElementById('btn-open-map')?.addEventListener('click', () => worldMapModal.toggle());
   document.getElementById('btn-pickup-near')?.addEventListener('click', () => pickupNearestGroundItem());
+  let intentionalDisconnect = false;
   document.getElementById('btn-switch-char')?.addEventListener('click', () => {
+    intentionalDisconnect = true;
     window.removeEventListener('resize', onResize);
     window.removeEventListener('keydown', onKeyDown);
     socket.disconnect();
@@ -554,12 +557,37 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     if (selfState) renderHud();
   }, 500);
 
-  // Socket Event Listeners
+  // Socket Event Listeners (including transparent WebSocket auto-reconnect & token refresh)
+  const reconnectBanner = document.getElementById('reconnect-banner');
+  const reconnectText = document.getElementById('reconnect-text');
+
+  const setReconnectState = (visible: boolean, label?: string) => {
+    if (!reconnectBanner) return;
+    if (label && reconnectText) reconnectText.textContent = label;
+    reconnectBanner.classList.toggle('visible', visible);
+  };
+
+  socket.on('disconnect', (reason) => {
+    if (intentionalDisconnect) return;
+    setReconnectState(true, reason === 'io server disconnect' ? '伺服器重新啟動，正在重連…' : '連線暫時中斷，正在重新連線中…');
+  });
+
+  socket.on('connect_error', () => {
+    if (intentionalDisconnect) return;
+    setReconnectState(true, '重新連線中，正在恢復角色控制…');
+  });
+
+  socket.io.on('reconnect_attempt', (attempt) => {
+    if (intentionalDisconnect) return;
+    setReconnectState(true, `重新連線中（第 ${attempt} 次）…`);
+  });
+
   socket.on('connect', async () => {
     try {
       const idToken = await client.getIdToken(true);
       socket.emit('auth:join', { idToken, characterId }, (res) => {
         if (!res?.ok) {
+          intentionalDisconnect = true;
           window.removeEventListener('resize', onResize);
           window.removeEventListener('keydown', onKeyDown);
           socket.disconnect();
@@ -567,6 +595,7 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
         }
       });
     } catch {
+      intentionalDisconnect = true;
       window.removeEventListener('resize', onResize);
       window.removeEventListener('keydown', onKeyDown);
       socket.disconnect();
@@ -575,6 +604,7 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
   });
 
   socket.on('world:init', (payload) => {
+    setReconnectState(false);
     selfState = payload.self;
     inventory = payload.inventory;
     groundItems = payload.groundItems;

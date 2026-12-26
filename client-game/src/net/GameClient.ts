@@ -115,7 +115,12 @@ export class GameClient {
       this.socket.disconnect();
     }
     this.socket = io(API_BASE || window.location.origin, {
-      transports: ['websocket', 'polling'],
+      transports: ['websocket'],
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 800,
+      reconnectionDelayMax: 4000,
+      timeout: 15000,
       withCredentials: true,
     });
     return this.socket;

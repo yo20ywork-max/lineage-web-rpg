@@ -1,4 +1,4 @@
-import { collection, onSnapshot, query, where, type Unsubscribe } from 'firebase/firestore';
+import type { Unsubscribe } from 'firebase/firestore';
 import {
   CLASSES,
   FIXED_LANDMARK_SPAWNS,
@@ -21,12 +21,9 @@ import { getSvgIcon } from '../engine/ItemIcons.js';
 import { SpriteAtlas } from '../engine/SpriteAtlas.js';
 import {
   auth,
-  db,
   getStandaloneUrl,
-  handleFirestoreError,
   isEmbeddedPreview,
   onAuthStateChanged,
-  OperationType,
   signInWithGoogle,
 } from '../firebase.js';
 import type { GameClient } from '../net/GameClient.js';
@@ -111,30 +108,6 @@ export class LoginScreen {
       this.selectedCharId = this.characters[0]?.id ?? null;
       this.showCreateForm = this.characters.length === 0;
       this.errorMsg = null;
-
-      const q = query(collection(db, 'characters'), where('ownerId', '==', fbUser.uid));
-      this.charsUnsub = onSnapshot(
-        q,
-        (snap) => {
-          const liveChars = snap.docs
-            .map((d) => d.data() as CharacterDoc)
-            .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-          if (liveChars.length > 0) {
-            this.characters = liveChars;
-            if (!this.selectedCharId || !liveChars.some((c) => c.id === this.selectedCharId)) {
-              this.selectedCharId = liveChars[0].id;
-            }
-            this.render();
-          }
-        },
-        (err) => {
-          try {
-            handleFirestoreError(err, OperationType.LIST, 'characters');
-          } catch {
-            // Logged in structured FirestoreErrorInfo JSON format
-          }
-        },
-      );
     } catch (err) {
       this.userProfile = null;
       this.errorMsg = err instanceof Error ? err.message : '載入冒險者資料失敗';

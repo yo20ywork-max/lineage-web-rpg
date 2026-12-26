@@ -61,6 +61,10 @@ app.use(express.json());
 
 const httpServer = http.createServer(app);
 const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
+  transports: ['websocket', 'polling'],
+  allowUpgrades: true,
+  pingInterval: 10000,
+  pingTimeout: 15000,
   cors: {
     origin: checkOrigin,
     credentials: true,

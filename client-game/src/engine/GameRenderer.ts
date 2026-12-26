@@ -315,8 +315,16 @@ export class GameRenderer {
     ctx.scale(z, z);
     ctx.translate(-camXSnap, -camYSnap);
 
-    // 1. Draw Seamless On-Demand Baked Terrain Chunks (2px bleed overlap -> ZERO 1px black lines!)
+    // 1. Draw Seamless On-Demand Baked Terrain Chunks (2px bleed overlap + async fallback backdrop -> ZERO frame freeze!)
     if (this.terrainBaker.isReady()) {
+      this.terrainBaker.drawFallbackBackdrop(
+        ctx,
+        minSX,
+        minSY,
+        maxSX - minSX,
+        maxSY - minSY,
+        isInSafeZone(focusX, focusY),
+      );
       const visibleChunks = this.terrainBaker.getVisibleChunks(minSX, maxSX, minSY, maxSY);
       for (const chunk of visibleChunks) {
         const dx = Math.floor(chunk.x) - chunk.bleed;

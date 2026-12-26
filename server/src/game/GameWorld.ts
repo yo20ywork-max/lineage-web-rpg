@@ -11,7 +11,6 @@ import {
   getRegionNameAt,
   getWildernessScaling,
   isInSafeZone,
-  isWalkable,
   MAP_HEIGHT,
   MAP_WIDTH,
   MONSTERS,
@@ -60,7 +59,7 @@ import {
   setUserBan,
 } from '../db/firestoreRepo.js';
 import { ConfigManager } from './ConfigManager.js';
-import { findNearestWalkable, findPath, type GridPoint } from './Pathfinding.js';
+import { findNearestWalkable, findPath, isWalkableFast as isWalkable, type GridPoint } from './Pathfinding.js';
 
 export type GameSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
 
@@ -99,6 +98,10 @@ interface RuntimePlayer {
   inventory: InventoryItem[];
   weaponEnchant: number;
   path: GridPoint[];
+  lastPathCalcAt: number;
+  stuckTicks: number;
+  lastStepX: number;
+  lastStepY: number;
   targetType: 'monster' | 'player' | null;
   targetId: string | null;
   lastAttackTime: number;
@@ -129,6 +132,9 @@ interface RuntimeMonster {
   respawnAt: number;
   isDynamicSpawn: boolean;
   targetPlayerId: string | null;
+  path: GridPoint[];
+  lastPathCalcAt: number;
+  pathFailCount: number;
   lastAttackTime: number;
   lastAttackAnimUntil: number;
   nextWanderTime: number;
@@ -155,6 +161,7 @@ export class GameWorld {
   private tickTimer: NodeJS.Timeout | null = null;
   private saveTimer: NodeJS.Timeout | null = null;
   private adminMetricsTimer: NodeJS.Timeout | null = null;
+  private isSavingPlayers = false;
   private tickCounter = 0;
 
   constructor(
@@ -201,6 +208,9 @@ export class GameWorld {
         respawnAt: 0,
         isDynamicSpawn: false,
         targetPlayerId: null,
+        path: [],
+        lastPathCalcAt: 0,
+        pathFailCount: 0,
         lastAttackTime: 0,
         lastAttackAnimUntil: 0,
         nextWanderTime: now + 2000 + Math.random() * 4000,
@@ -295,6 +305,10 @@ export class GameWorld {
       inventory: Array.isArray(doc.inventory) ? doc.inventory : [],
       weaponEnchant: 0,
       path: [],
+      lastPathCalcAt: 0,
+      stuckTicks: 0,
+      lastStepX: startX,
+      lastStepY: startY,
       targetType: null,
       targetId: null,
       lastAttackTime: 0,
@@ -433,14 +447,20 @@ export class GameWorld {
   }
 
   private async saveDirtyPlayers(forceAll = false): Promise<void> {
-    const tasks: Promise<void>[] = [];
-    for (const player of this.players.values()) {
-      if (forceAll || player.dirty) {
-        tasks.push(this.persistPlayer(player));
+    if (this.isSavingPlayers && !forceAll) return;
+    this.isSavingPlayers = true;
+    try {
+      const tasks: Promise<void>[] = [];
+      for (const player of this.players.values()) {
+        if (forceAll || player.dirty) {
+          tasks.push(this.persistPlayer(player));
+        }
       }
-    }
-    if (tasks.length > 0) {
-      await Promise.allSettled(tasks);
+      if (tasks.length > 0) {
+        await Promise.allSettled(tasks);
+      }
+    } finally {
+      this.isSavingPlayers = false;
     }
   }
 
@@ -456,10 +476,25 @@ export class GameWorld {
 
   handleMove(player: RuntimePlayer, targetX: number, targetY: number): void {
     if (player.isDead) return;
-    if (player.buffs.stunUntil > Date.now()) return;
+    const now = Date.now();
+    if (player.buffs.stunUntil > now) return;
+    // Immediately interrupt any combat chase, attack swing animation, or stuck path
     player.targetType = null;
     player.targetId = null;
+    player.lastAttackAnimUntil = 0;
+    player.stuckTicks = 0;
+
+    // Auto-unstuck if grazing an obstacle edge before computing new path
+    if (!isWalkable(player.x, player.y)) {
+      const safe = findNearestWalkable(player.x, player.y, 3);
+      if (safe) {
+        player.x = safe.x;
+        player.y = safe.y;
+      }
+    }
+
     player.path = findPath(player.x, player.y, targetX, targetY);
+    player.lastPathCalcAt = now;
     player.dirty = true;
   }
 
@@ -1177,6 +1212,9 @@ export class GameWorld {
       respawnAt: 0,
       isDynamicSpawn: true,
       targetPlayerId: null,
+      path: [],
+      lastPathCalcAt: 0,
+      pathFailCount: 0,
       lastAttackTime: 0,
       lastAttackAnimUntil: 0,
       nextWanderTime: now + 2000 + Math.random() * 4000,
@@ -1193,14 +1231,18 @@ export class GameWorld {
   // ==================== Core 20 TPS Loop ====================
 
   private tick(): void {
+    const tickStart = performance.now();
     const now = Date.now();
     const dt = WORLD_TICK_MS / 1000;
     this.tickCounter++;
 
+    const tSpawn0 = performance.now();
     if (this.tickCounter % 20 === 0) {
       this.maintainDynamicSpawns(now);
     }
+    const spawnsMs = performance.now() - tSpawn0;
 
+    const tPlayers0 = performance.now();
     for (const player of this.players.values()) {
       if (player.isDead) continue;
 
@@ -1246,6 +1288,7 @@ export class GameWorld {
           const dist = Math.hypot(mob.x - player.x, mob.y - player.y);
           if (dist <= player.attackRange) {
             player.path = [];
+            player.stuckTicks = 0;
             player.facing = mob.x >= player.x ? 1 : -1;
             if (now - player.lastAttackTime >= player.attackSpeedMs) {
               player.lastAttackTime = now;
@@ -1253,7 +1296,8 @@ export class GameWorld {
               const vfx: VfxType = player.classType === 'elf' ? 'arrow' : 'slash';
               this.applyDamageToMonster(player, mob, 1.0, vfx);
             }
-          } else if (this.tickCounter % 6 === 0 || player.path.length === 0) {
+          } else if (now - player.lastPathCalcAt >= 400 || player.path.length === 0) {
+            player.lastPathCalcAt = now;
             player.path = findPath(player.x, player.y, mob.x, mob.y);
           }
         }
@@ -1272,6 +1316,7 @@ export class GameWorld {
           const dist = Math.hypot(targetP.x - player.x, targetP.y - player.y);
           if (dist <= player.attackRange) {
             player.path = [];
+            player.stuckTicks = 0;
             player.facing = targetP.x >= player.x ? 1 : -1;
             if (now - player.lastAttackTime >= player.attackSpeedMs) {
               player.lastAttackTime = now;
@@ -1279,32 +1324,70 @@ export class GameWorld {
               const vfx: VfxType = player.classType === 'elf' ? 'arrow' : 'slash';
               this.applyDamageToPlayer(player, targetP, 1.0, vfx);
             }
-          } else if (this.tickCounter % 6 === 0 || player.path.length === 0) {
+          } else if (now - player.lastPathCalcAt >= 400 || player.path.length === 0) {
+            player.lastPathCalcAt = now;
             player.path = findPath(player.x, player.y, targetP.x, targetP.y);
           }
         }
       }
 
       if (player.path.length > 0) {
+        const prevX = player.x;
+        const prevY = player.y;
         const next = player.path[0];
         const dx = next.x - player.x;
         const dy = next.y - player.y;
         const dist = Math.hypot(dx, dy);
         const step = player.moveSpeed * dt;
         if (dx !== 0) player.facing = dx > 0 ? 1 : -1;
+
         if (dist <= step) {
-          player.x = next.x;
-          player.y = next.y;
+          if (isWalkable(next.x, next.y)) {
+            player.x = next.x;
+            player.y = next.y;
+          }
           player.path.shift();
         } else {
-          player.x += (dx / dist) * step;
-          player.y += (dy / dist) * step;
+          const candX = player.x + (dx / dist) * step;
+          const candY = player.y + (dy / dist) * step;
+          if (isWalkable(candX, candY)) {
+            player.x = candX;
+            player.y = candY;
+          } else if (isWalkable(candX, player.y)) {
+            player.x = candX;
+          } else if (isWalkable(player.x, candY)) {
+            player.y = candY;
+          } else {
+            player.path.shift();
+          }
         }
+
+        // Obstacle-stuck Watchdog: if player advances < 0.01 tiles for > 2 ticks, auto-nudge to nearest walkable neighbor
+        if (Math.hypot(player.x - prevX, player.y - prevY) < 0.01) {
+          player.stuckTicks++;
+          if (player.stuckTicks > 2) {
+            const unstuck = findNearestWalkable(player.x, player.y, 2);
+            if (unstuck) {
+              player.x = unstuck.x;
+              player.y = unstuck.y;
+            }
+            if (player.path.length > 0) player.path.shift();
+            player.stuckTicks = 0;
+          }
+        } else {
+          player.stuckTicks = 0;
+        }
+        player.lastStepX = player.x;
+        player.lastStepY = player.y;
         player.dirty = true;
+      } else {
+        player.stuckTicks = 0;
       }
     }
+    const playersMs = performance.now() - tPlayers0;
 
-    // Update Monsters
+    // Update Monsters with strict >= 500ms A* pathfinding cooldown
+    const tMonsters0 = performance.now();
     for (const mob of this.monsters.values()) {
       const tpl = MONSTERS[mob.kind];
       if (mob.isDead) {
@@ -1314,6 +1397,8 @@ export class GameWorld {
           mob.x = mob.homeX;
           mob.y = mob.homeY;
           mob.targetPlayerId = null;
+          mob.path = [];
+          mob.pathFailCount = 0;
           if (mob.isBoss) {
             const msg = `[首領降臨] 區域首領【${mob.name}】已在深淵祭壇 (${mob.x}, ${mob.y}) 重新甦醒！`;
             this.broadcastChat('boss', msg);
@@ -1329,6 +1414,8 @@ export class GameWorld {
       let target = mob.targetPlayerId ? this.players.get(mob.targetPlayerId) : undefined;
       if (!target || target.isDead || isInSafeZone(target.x, target.y) || Math.hypot(target.x - mob.homeX, target.y - mob.homeY) > 18) {
         mob.targetPlayerId = null;
+        mob.path = [];
+        mob.pathFailCount = 0;
         target = undefined;
       }
 
@@ -1345,6 +1432,8 @@ export class GameWorld {
         }
         if (closest) {
           mob.targetPlayerId = closest.id;
+          mob.path = [];
+          mob.pathFailCount = 0;
           target = closest;
         }
       }
@@ -1352,6 +1441,8 @@ export class GameWorld {
       if (target) {
         const dist = Math.hypot(target.x - mob.x, target.y - mob.y);
         if (dist <= tpl.attackRange) {
+          mob.path = [];
+          mob.pathFailCount = 0;
           mob.facing = target.x >= mob.x ? 1 : -1;
           if (now - mob.lastAttackTime >= tpl.attackSpeedMs) {
             mob.lastAttackTime = now;
@@ -1366,6 +1457,53 @@ export class GameWorld {
             mob.facing = nx >= mob.x ? 1 : -1;
             mob.x = nx;
             mob.y = ny;
+            mob.path = [];
+            mob.pathFailCount = 0;
+          } else {
+            // Obstacle encountered: use throttled A* (>= 500ms cooldown) or axis slide; give up after 3 fails
+            if (mob.path.length === 0 && now - mob.lastPathCalcAt >= 500) {
+              mob.lastPathCalcAt = now;
+              const p = findPath(mob.x, mob.y, target.x, target.y);
+              if (p.length > 0 && !isInSafeZone(p[0].x, p[0].y)) {
+                mob.path = p.slice(0, 12);
+                mob.pathFailCount = 0;
+              } else {
+                mob.pathFailCount++;
+                if (mob.pathFailCount >= 3) {
+                  mob.targetPlayerId = null;
+                  mob.path = [];
+                  mob.pathFailCount = 0;
+                }
+              }
+            }
+            if (mob.path.length > 0) {
+              const wp = mob.path[0];
+              const wdx = wp.x - mob.x;
+              const wdy = wp.y - mob.y;
+              const wdist = Math.hypot(wdx, wdy);
+              if (wdist <= step) {
+                if (isWalkable(wp.x, wp.y) && !isInSafeZone(wp.x, wp.y)) {
+                  mob.x = wp.x;
+                  mob.y = wp.y;
+                }
+                mob.path.shift();
+              } else {
+                const wx = mob.x + (wdx / wdist) * step;
+                const wy = mob.y + (wdy / wdist) * step;
+                if (isWalkable(wx, wy) && !isInSafeZone(wx, wy)) {
+                  mob.facing = wdx >= 0 ? 1 : -1;
+                  mob.x = wx;
+                  mob.y = wy;
+                } else {
+                  mob.path = [];
+                }
+              }
+            } else if (isWalkable(nx, mob.y) && !isInSafeZone(nx, mob.y)) {
+              mob.facing = nx >= mob.x ? 1 : -1;
+              mob.x = nx;
+            } else if (isWalkable(mob.x, ny) && !isInSafeZone(mob.x, ny)) {
+              mob.y = ny;
+            }
           }
         }
       } else {
@@ -1400,6 +1538,7 @@ export class GameWorld {
         }
       }
     }
+    const monstersMs = performance.now() - tMonsters0;
 
     if (this.tickCounter % 100 === 0) {
       for (const [id, gi] of this.groundItems.entries()) {
@@ -1410,6 +1549,7 @@ export class GameWorld {
     }
 
     // Strict Per-Player AOI Broadcast (radius 32 tiles) at 10 Hz
+    const tBroadcast0 = performance.now();
     if (this.tickCounter % 2 === 0 && this.players.size > 0) {
       for (const player of this.players.values()) {
         player.socket.emit('world:tick', {
@@ -1419,6 +1559,13 @@ export class GameWorld {
           groundItems: this.getAoiGroundItems(player),
         });
       }
+    }
+    const broadcastMs = performance.now() - tBroadcast0;
+    const totalMs = performance.now() - tickStart;
+    if (totalMs > 40) {
+      console.warn(
+        `[GameWorld][SLOW_TICK] total=${totalMs.toFixed(1)}ms spawns=${spawnsMs.toFixed(1)}ms players=${playersMs.toFixed(1)}ms monsters=${monstersMs.toFixed(1)}ms broadcast=${broadcastMs.toFixed(1)}ms (players=${this.players.size}, mobs=${this.monsters.size})`,
+      );
     }
   }
 
@@ -2019,6 +2166,9 @@ export class GameWorld {
       respawnAt: 0,
       isDynamicSpawn: true,
       targetPlayerId: null,
+      path: [],
+      lastPathCalcAt: 0,
+      pathFailCount: 0,
       lastAttackTime: 0,
       lastAttackAnimUntil: 0,
       nextWanderTime: now + 2500,

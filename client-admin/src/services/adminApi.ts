@@ -86,11 +86,24 @@ export class AdminApiClient {
     const user = auth.currentUser;
     const token = user ? await user.getIdToken(true) : '';
     const origin = ADMIN_API_BASE || window.location.origin;
-    return io(`${origin}/admin`, {
+    const socket = io(`${origin}/admin`, {
       auth: { token },
-      transports: ['websocket', 'polling'],
+      transports: ['websocket'],
+      reconnection: true,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
+      timeout: 15000,
       withCredentials: true,
     });
+    socket.io.on('reconnect_attempt', () => {
+      const u = auth.currentUser;
+      if (u) {
+        void u.getIdToken(true).then((fresh) => {
+          socket.auth = { token: fresh };
+        });
+      }
+    });
+    return socket;
   }
 
   async getDashboard(): Promise<AdminDashboardMetrics> {

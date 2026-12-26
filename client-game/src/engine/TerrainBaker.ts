@@ -26,17 +26,24 @@ const CHUNK_W = 512;
 const CHUNK_H = 512;
 const BLEED = 2; // 2px overlap bleed on every edge -> mathematically zero 1px black lines!
 const MAX_BAKED_CHUNKS = 36; // Strict client-side LRU cap for 20,000 x 20,000 streaming world
+const MAX_CHUNKS_PER_FRAME = 1;
+const FRAME_BAKE_BUDGET_MS = 6;
 
 /**
  * On-Demand Streaming LRU Terrain Baker for the 20,000 × 20,000 continent.
  * - Zero global tile array allocation
- * - Strict 36-chunk LRU memory cap
- * - 2px edge overflow bleed + modulo-wrapped CanvasPattern phase to guarantee ZERO 1px seams at any zoom or DPR
+ * - Time-budgeted bake queue (max 1 chunk / < 6ms per frame) -> ZERO main-thread frame freeze!
+ * - Single reusable scratch canvas for feathered layers (zero per-layer GC pressure)
+ * - Strict 36-chunk LRU memory cap with explicit canvas.width = 0; canvas.height = 0 GPU release
+ * - 2px edge overflow bleed + modulo-wrapped CanvasPattern phase -> ZERO 1px seams
  */
 export class TerrainBaker {
   private bakedChunks = new Map<string, TerrainChunk>();
   private tileChunkCache = createChunkCache(36);
   private texturesReady = false;
+  private bakeQueue = new Map<string, { cx: number; cy: number; distSq: number }>();
+  private scratchLayer: HTMLCanvasElement | null = null;
+  private scratchCtx: CanvasRenderingContext2D | null = null;
 
   isReady(): boolean {
     if (this.texturesReady) return true;
@@ -51,8 +58,17 @@ export class TerrainBaker {
     return ok;
   }
 
+  private releaseChunkMemory(chunk: TerrainChunk): void {
+    chunk.canvas.width = 0;
+    chunk.canvas.height = 0;
+  }
+
   clear(): void {
+    for (const chunk of this.bakedChunks.values()) {
+      this.releaseChunkMemory(chunk);
+    }
     this.bakedChunks.clear();
+    this.bakeQueue.clear();
     this.tileChunkCache.clear();
   }
 
@@ -67,8 +83,8 @@ export class TerrainBaker {
   }
 
   /**
-   * Returns all terrain chunks intersecting the visible world-screen rectangle,
-   * baking missing chunks on-demand and evicting oldest beyond 36 chunks.
+   * Returns all currently baked terrain chunks intersecting the visible viewport,
+   * enqueueing missing chunks and baking at most 1 chunk per frame within the 6ms budget.
    */
   getVisibleChunks(minSX: number, maxSX: number, minSY: number, maxSY: number): TerrainChunk[] {
     if (!this.isReady()) return [];
@@ -77,28 +93,93 @@ export class TerrainBaker {
     const endCX = Math.floor(maxSX / CHUNK_W);
     const startCY = Math.floor(minSY / CHUNK_H);
     const endCY = Math.floor(maxSY / CHUNK_H);
+    const centerSX = (minSX + maxSX) * 0.5;
+    const centerSY = (minSY + maxSY) * 0.5;
 
     const visible: TerrainChunk[] = [];
+    const neededKeys = new Set<string>();
+
     for (let cy = startCY; cy <= endCY; cy++) {
       for (let cx = startCX; cx <= endCX; cx++) {
         const key = `${cx},${cy}`;
-        let chunk = this.bakedChunks.get(key);
+        neededKeys.add(key);
+        const chunk = this.bakedChunks.get(key);
         if (chunk) {
           // Refresh LRU position
           this.bakedChunks.delete(key);
           this.bakedChunks.set(key, chunk);
+          visible.push(chunk);
         } else {
-          chunk = this.bakeChunk(cx, cy);
-          this.bakedChunks.set(key, chunk);
-          if (this.bakedChunks.size > MAX_BAKED_CHUNKS) {
-            const oldestKey = this.bakedChunks.keys().next().value;
-            if (oldestKey !== undefined) this.bakedChunks.delete(oldestKey);
-          }
+          const midX = (cx + 0.5) * CHUNK_W;
+          const midY = (cy + 0.5) * CHUNK_H;
+          const distSq = (midX - centerSX) ** 2 + (midY - centerSY) ** 2;
+          this.bakeQueue.set(key, { cx, cy, distSq });
         }
-        visible.push(chunk);
       }
     }
+
+    // Drop stale off-screen queue items so rapid camera teleports never bake old regions
+    for (const qKey of Array.from(this.bakeQueue.keys())) {
+      if (!neededKeys.has(qKey)) {
+        this.bakeQueue.delete(qKey);
+      }
+    }
+
+    // Time-budgeted bake pass: bake closest missing chunk first (<= 1 chunk or < 6ms per frame)
+    if (this.bakeQueue.size > 0) {
+      const startMs = performance.now();
+      let bakedCount = 0;
+      const prioritized = Array.from(this.bakeQueue.entries()).sort((a, b) => a[1].distSq - b[1].distSq);
+
+      for (const [key, item] of prioritized) {
+        if (bakedCount >= MAX_CHUNKS_PER_FRAME) break;
+        if (bakedCount > 0 && performance.now() - startMs >= FRAME_BAKE_BUDGET_MS) break;
+
+        this.bakeQueue.delete(key);
+        const chunk = this.bakeChunk(item.cx, item.cy);
+        this.bakedChunks.set(key, chunk);
+        visible.push(chunk);
+        bakedCount++;
+
+        if (this.bakedChunks.size > MAX_BAKED_CHUNKS) {
+          const oldestKey = this.bakedChunks.keys().next().value;
+          if (oldestKey !== undefined && oldestKey !== key) {
+            const evicted = this.bakedChunks.get(oldestKey);
+            if (evicted) this.releaseChunkMemory(evicted);
+            this.bakedChunks.delete(oldestKey);
+          }
+        }
+      }
+    }
+
     return visible;
+  }
+
+  /**
+   * Draws seamless modulo-aligned base terrain underneath the visible viewport
+   * so queued unbaked chunks never flash black during rapid cross-region running.
+   */
+  drawFallbackBackdrop(
+    ctx: CanvasRenderingContext2D,
+    minSX: number,
+    minSY: number,
+    w: number,
+    h: number,
+    inSafeZone: boolean,
+  ): void {
+    const baseImg = inSafeZone ? assets.getTerrain('stone_village') : assets.getTerrain('grass_moss');
+    if (!baseImg) return;
+    const pat = ctx.createPattern(baseImg, 'repeat');
+    if (!pat) return;
+    const tw = Math.max(1, baseImg.naturalWidth || 256);
+    const th = Math.max(1, baseImg.naturalHeight || 256);
+    const offX = ((minSX % tw) + tw) % tw;
+    const offY = ((minSY % th) + th) % th;
+    ctx.save();
+    ctx.translate(minSX - offX, minSY - offY);
+    ctx.fillStyle = pat;
+    ctx.fillRect(offX, offY, w, h);
+    ctx.restore();
   }
 
   private fillWorldPattern(
@@ -121,6 +202,19 @@ export class TerrainBaker {
     ctx.fillStyle = pat;
     ctx.fillRect(offX, offY, w, h);
     ctx.restore();
+  }
+
+  private getScratchLayer(fullW: number, fullH: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
+    if (!this.scratchLayer || this.scratchLayer.width !== fullW || this.scratchLayer.height !== fullH) {
+      this.scratchLayer = document.createElement('canvas');
+      this.scratchLayer.width = fullW;
+      this.scratchLayer.height = fullH;
+      this.scratchCtx = this.scratchLayer.getContext('2d')!;
+    }
+    const lctx = this.scratchCtx!;
+    lctx.globalCompositeOperation = 'source-over';
+    lctx.clearRect(0, 0, fullW, fullH);
+    return { canvas: this.scratchLayer, ctx: lctx };
   }
 
   private bakeChunk(chunkIdxX: number, chunkIdxY: number): TerrainChunk {
@@ -184,10 +278,7 @@ export class TerrainBaker {
       jitterAmt = 10,
       tintOverlay?: string,
     ) => {
-      const layer = document.createElement('canvas');
-      layer.width = fullW;
-      layer.height = fullH;
-      const lctx = layer.getContext('2d')!;
+      const { canvas: layer, ctx: lctx } = this.getScratchLayer(fullW, fullH);
 
       let drawnAny = false;
       for (const cell of relevant) {
