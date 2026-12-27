@@ -36,6 +36,11 @@ export class AudioManager {
     } catch {
       // Ignore restricted storage
     }
+    // Browsers keep AudioContext suspended until a user gesture; keep retrying on every gesture.
+    const gesture = () => this.unlock();
+    for (const ev of ['pointerdown', 'mousedown', 'touchend', 'keydown', 'click']) {
+      window.addEventListener(ev, gesture, { capture: true, passive: true });
+    }
   }
 
   public isMuted(): boolean {
@@ -79,8 +84,8 @@ export class AudioManager {
       this.bgmGain.connect(this.masterGain);
       this.syncGain();
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+    if (this.ctx.state !== 'running') {
+      void this.ctx.resume().catch(() => undefined);
     }
     if (!this.bgmRunning) {
       this.startAmbientBgm();
@@ -105,7 +110,7 @@ export class AudioManager {
     let step = 0;
 
     const triggerPad = () => {
-      if (!this.ctx || !this.bgmGain || this.muted || this.ctx.state !== 'running') return;
+      if (!this.ctx || !this.bgmGain || this.muted) return;
       const now = this.ctx.currentTime;
       const chord = chords[step % chords.length];
       step++;
@@ -143,7 +148,7 @@ export class AudioManager {
   public play(kind: SfxKind): void {
     if (this.muted) return;
     this.unlock();
-    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    if (!this.ctx || !this.masterGain) return;
 
     const nowMs = performance.now();
     const minGap = kind === 'slash' || kind === 'arrow' ? 75 : 50;

@@ -2663,3 +2663,22 @@ select {
   background: rgba(78, 18, 18, 0.85);
 }
 
+
+/* Unified dark-gold scrollbar (same as admin console) */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #0d0b09;
+}
+::-webkit-scrollbar-thumb {
+  background: #4e3b22;
+  border-radius: 2px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #7c5e34;
+}
+::-webkit-scrollbar-corner {
+  background: #0d0b09;
+}
