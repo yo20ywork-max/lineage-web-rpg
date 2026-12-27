@@ -496,6 +496,25 @@ export class GameWorld {
 
   // ==================== Player Lifecycle ====================
 
+  /** Persist then fully despawn a live player and drop every memory reference + its socket. */
+  private async evictPlayer(existing: RuntimePlayer, reason: string): Promise<void> {
+    const charId = existing.id;
+    try {
+      await this.persistPlayer(existing);
+    } catch (err) {
+      console.error('[evictPlayer] persist failed', { charId, err });
+    }
+    this.marketManager.closeStallOnDisconnectOrMove(charId);
+    this.petManager.unloadPlayerPets(charId);
+    this.tradeManager.onDisconnect(charId);
+    this.partyManager.onDisconnect(existing);
+    this.socketToCharId.delete(existing.socket.id);
+    this.players.delete(charId);
+    this.broadcastChat('system', `冒險者【${existing.name}】離開了亞丁大陸。`);
+    existing.socket.emit('system:kicked', { reason });
+    existing.socket.disconnect(true);
+  }
+
   async joinPlayer(
     socket: GameSocket,
     ownerId: string,
@@ -506,14 +525,20 @@ export class GameWorld {
       return { ok: false, error: '找不到該角色或無權限登入。' };
     }
 
-    const existing = this.players.get(characterId);
-    if (existing) {
-      await this.persistPlayer(existing);
-      existing.socket.emit('system:kicked', { reason: '您的帳號已在其他裝置登入。' });
-      existing.socket.disconnect(true);
-      this.socketToCharId.delete(existing.socket.id);
-      this.players.delete(characterId);
+    // Single-session-per-account guard: evict EVERY live character of this owner (same or different
+    // characterId) and any stale binding on this socket, fully despawning before loading fresh from DB.
+    const stale: RuntimePlayer[] = [];
+    for (const p of this.players.values()) {
+      if (p.ownerId === ownerId || p.socket.id === socket.id) stale.push(p);
     }
+    for (const existing of stale) {
+      const sameChar = existing.id === characterId;
+      await this.evictPlayer(
+        existing,
+        sameChar ? '您的帳號已在其他裝置登入。' : '此帳號已在其他視窗登入其他角色',
+      );
+    }
+    this.socketToCharId.delete(socket.id);
 
     const hotbar =
       Array.isArray(doc.hotbar) && doc.hotbar.length > 0 ? doc.hotbar : getDefaultHotbar(doc.classType);

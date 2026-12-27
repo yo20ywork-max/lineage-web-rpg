@@ -9,7 +9,7 @@ import type {
   ClientToServerEvents,
   ServerToClientEvents,
 } from '@lineage/shared';
-import { isSupabaseConfigured } from './db/supabaseClient.js';
+import { getSupabaseAdmin, isSupabaseConfigured } from './db/supabaseClient.js';
 import { ConfigManager } from './game/ConfigManager.js';
 import { GameWorld } from './game/GameWorld.js';
 import { createAdminRouter } from './routes/adminRoutes.js';
@@ -129,7 +129,20 @@ const world = new GameWorld(
   configManager,
 );
 
+let lastSupabaseKeepAlive = 0;
+const SUPABASE_KEEPALIVE_MS = 6 * 60 * 60 * 1000;
 app.get('/api/health', (_req, res) => {
+  const now = Date.now();
+  if (isSupabaseConfigured() && now - lastSupabaseKeepAlive >= SUPABASE_KEEPALIVE_MS) {
+    lastSupabaseKeepAlive = now;
+    // Ultra-light query to keep the free-tier Supabase project from pausing after 7 idle days.
+    void Promise.resolve(getSupabaseAdmin().from('server_config').select('*').limit(1)).then(
+      (r) => {
+        if (r.error) console.warn('[health] supabase keepalive error:', r.error.message);
+      },
+      (err: unknown) => console.warn('[health] supabase keepalive failed:', err),
+    );
+  }
   res.json({
     ok: true,
     db: 'supabase',

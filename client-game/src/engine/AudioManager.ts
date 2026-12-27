@@ -59,6 +59,7 @@ export class AudioManager {
       // Ignore
     }
     this.syncGain();
+    if (!this.muted) this.unlock();
     return this.muted;
   }
 
@@ -148,6 +149,22 @@ export class AudioManager {
   public play(kind: SfxKind): void {
     if (this.muted) return;
     this.unlock();
+    const c = this.ctx;
+    if (!c) return;
+    if (c.state === 'running') {
+      this.playNow(kind);
+      return;
+    }
+    // AudioContext.resume() is async: only schedule nodes after it has actually resumed.
+    void c
+      .resume()
+      .then(() => {
+        if (c.state === 'running' && !this.muted) this.playNow(kind);
+      })
+      .catch(() => undefined);
+  }
+
+  private playNow(kind: SfxKind): void {
     if (!this.ctx || !this.masterGain) return;
 
     const nowMs = performance.now();

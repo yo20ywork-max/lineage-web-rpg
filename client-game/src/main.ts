@@ -517,7 +517,10 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
   btnAudio?.addEventListener('click', () => {
     const muted = audio.toggleMute();
     btnAudio.textContent = muted ? '音效：關' : '音效：開';
-    if (!muted) audio.play('ui_click');
+    if (!muted) {
+      audio.unlock();
+      audio.play('level_up');
+    }
   });
   let intentionalDisconnect = false;
   document.getElementById('btn-switch-char')?.addEventListener('click', () => {
@@ -1194,6 +1197,7 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
   });
 
   socket.on('system:kicked', (payload) => {
+    intentionalDisconnect = true;
     window.removeEventListener('resize', onResize);
     window.removeEventListener('keydown', onKeyDown);
     socket.disconnect();

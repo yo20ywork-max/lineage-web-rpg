@@ -763,6 +763,15 @@ export class LoginScreen {
         if (!this.characters.some((c) => c.id === created.id)) {
           this.characters.push(created);
         }
+        // Re-sync the full roster from the server so every character (name/class/level) is listed.
+        try {
+          const fresh = await this.client.fetchCharacters();
+          if (Array.isArray(fresh.characters) && fresh.characters.length > 0) {
+            this.characters = fresh.characters;
+          }
+        } catch {
+          // keep optimistic local list
+        }
         this.selectedCharId = created.id;
         this.showCreateForm = false;
         this.render();
