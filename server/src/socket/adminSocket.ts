@@ -1,7 +1,7 @@
 import type { Namespace } from 'socket.io';
 import type { AdminServerToClientEvents } from '@lineage/shared';
-import { getUserProfile } from '../db/supabaseRepo.js';
-import { adminAuth } from '../firebase.js';
+import { verifySupabaseAccessToken } from '../auth/supabaseAuth.js';
+import { upsertUserFromAuth } from '../db/supabaseRepo.js';
 import type { GameWorld } from '../game/GameWorld.js';
 
 export function attachAdminSocket(
@@ -15,25 +15,29 @@ export function attachAdminSocket(
       return;
     }
 
-    let decoded: { uid: string };
+    let decoded: { uid: string; email?: string; name?: string };
     try {
-      decoded = await adminAuth.verifyIdToken(token);
+      decoded = await verifySupabaseAccessToken(token);
     } catch (err: unknown) {
       const e = err as { code?: string; message?: string };
-      console.error('[adminSocket] verifyIdToken failed:', { code: e?.code, message: e?.message });
+      console.error('[adminSocket] verifySupabaseAccessToken failed:', { code: e?.code, message: e?.message });
       next(new Error('Unauthorized GM socket'));
       return;
     }
 
     try {
-      const profile = await getUserProfile(decoded.uid);
+      const profile = await upsertUserFromAuth({
+        uid: decoded.uid,
+        email: decoded.email,
+        name: decoded.name,
+      });
       if (!profile || profile.isBanned || profile.role !== 'gm') {
         next(new Error('Forbidden GM socket'));
         return;
       }
       next();
     } catch (err: unknown) {
-      console.error('[adminSocket] getUserProfile failed:', { uid: decoded.uid, err });
+      console.error('[adminSocket] upsertUserFromAuth failed:', { uid: decoded.uid, err });
       next(new Error('GM database temporarily unavailable'));
     }
   });

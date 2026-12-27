@@ -6,7 +6,7 @@ import type {
   ServerToClientEvents,
   UserProfile,
 } from '@lineage/shared';
-import { auth, signOutGoogle } from '../firebase.js';
+import { getAccessToken, signOutAuth } from '../auth.js';
 
 export const API_BASE =
   typeof window !== 'undefined' && window.location.port === '5173'
@@ -36,9 +36,7 @@ export class GameClient {
   public socket: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
 
   async getIdToken(forceRefresh = false): Promise<string> {
-    const user = auth.currentUser;
-    if (!user) throw new Error('請先使用 Google 帳號登入。');
-    return user.getIdToken(forceRefresh);
+    return getAccessToken(forceRefresh);
   }
 
   private async fetchAuthed(
@@ -63,11 +61,7 @@ export class GameClient {
       }
       if (res.status === 401) {
         clearStaleLocalTokens();
-        try {
-          await signOutGoogle();
-        } catch {
-          // Ignore sign-out cleanup errors
-        }
+        await signOutAuth();
       }
     }
     return res;
@@ -132,6 +126,6 @@ export class GameClient {
       this.socket.disconnect();
       this.socket = null;
     }
-    await signOutGoogle();
+    await signOutAuth();
   }
 }

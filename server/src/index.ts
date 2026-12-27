@@ -10,7 +10,6 @@ import type {
   ServerToClientEvents,
 } from '@lineage/shared';
 import { isSupabaseConfigured } from './db/supabaseClient.js';
-import { firebaseConfig } from './firebase.js';
 import { ConfigManager } from './game/ConfigManager.js';
 import { GameWorld } from './game/GameWorld.js';
 import { createAdminRouter } from './routes/adminRoutes.js';
@@ -19,45 +18,86 @@ import { attachAdminSocket } from './socket/adminSocket.js';
 import { attachGameSocket } from './socket/gameSocket.js';
 
 const PORT = Number(process.env.PORT ?? 8080);
-const HOST = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
+const HOST = process.env.PORT || process.env.K_SERVICE || process.env.RAILWAY_ENVIRONMENT || process.env.RENDER
+  ? '0.0.0.0'
+  : '127.0.0.1';
 
-const ALLOWED_ORIGINS = new Set([
-  'http://localhost:5173',
-  'http://localhost:5174',
-  'http://localhost:8080',
-  'http://127.0.0.1:5173',
-  'http://127.0.0.1:5174',
-  'http://127.0.0.1:8080',
-]);
+const EXTRA_ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGIN ?? '')
+  .split(',')
+  .map((s) => s.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
 
-function checkOrigin(origin: string | undefined, cb: (err: Error | null, allow?: boolean) => void): void {
-  if (!origin) {
-    cb(null, true);
-    return;
-  }
+const ALLOWED_HOST_SUFFIXES = [
+  '.onrender.com',
+  '.up.railway.app',
+  '.zeabur.app',
+  '.fly.dev',
+  '.run.app',
+  '.cloud.run',
+];
+
+function isOriginAllowed(origin: string | undefined, requestHost?: string): boolean {
+  if (!origin) return true;
   const normalized = origin.replace(/\/+$/, '');
-  if (
-    ALLOWED_ORIGINS.has(normalized) ||
-    normalized.endsWith('.run.app') ||
-    normalized.endsWith('.cloud.run')
-  ) {
-    cb(null, true);
-  } else {
-    cb(null, false);
+
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(normalized);
+  } catch {
+    return false;
   }
+
+  const originHost = parsedOrigin.host.toLowerCase();
+  const hostname = parsedOrigin.hostname.toLowerCase();
+
+  // Allow same-origin requests on any hosting platform or custom domain
+  if (requestHost && originHost === requestHost.toLowerCase()) {
+    return true;
+  }
+
+  // Allow localhost / loopback development servers on any port
+  if (hostname === 'localhost' || hostname === '127.0.0.1') {
+    return true;
+  }
+
+  // Allow common PaaS hosting suffixes
+  if (ALLOWED_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix))) {
+    return true;
+  }
+
+  // Allow explicit entries in process.env.ALLOWED_ORIGIN (full origin URL or host/suffix)
+  for (const allowed of EXTRA_ALLOWED_ORIGINS) {
+    if (
+      normalized === allowed ||
+      originHost === allowed.toLowerCase() ||
+      (allowed.startsWith('.') && hostname.endsWith(allowed.toLowerCase()))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
-const corsOptions: cors.CorsOptions = {
-  origin: checkOrigin,
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-  optionsSuccessStatus: 204,
+const app = express();
+app.set('trust proxy', 1);
+
+const dynamicCors: cors.CorsOptionsDelegate<express.Request> = (req, cb) => {
+  const origin = req.headers.origin;
+  const reqHostHeader = req.headers['x-forwarded-host'] || req.headers.host;
+  const reqHost = Array.isArray(reqHostHeader) ? reqHostHeader[0] : reqHostHeader;
+  const allowed = isOriginAllowed(origin, reqHost?.split(',')[0]?.trim());
+  cb(null, {
+    origin: allowed,
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    optionsSuccessStatus: 204,
+  });
 };
 
-const app = express();
-app.use(cors(corsOptions));
-app.options('*', cors(corsOptions));
+app.use(cors(dynamicCors));
+app.options('*', cors(dynamicCors));
 app.use(express.json());
 
 const httpServer = http.createServer(app);
@@ -66,8 +106,15 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
   allowUpgrades: true,
   pingInterval: 10000,
   pingTimeout: 15000,
+  allowRequest: (req, cb) => {
+    const origin = req.headers.origin;
+    const reqHostHeader = req.headers['x-forwarded-host'] || req.headers.host;
+    const reqHost = Array.isArray(reqHostHeader) ? reqHostHeader[0] : reqHostHeader;
+    const allowed = isOriginAllowed(origin, reqHost?.split(',')[0]?.trim());
+    cb(null, allowed);
+  },
   cors: {
-    origin: checkOrigin,
+    origin: (origin, cb) => cb(null, isOriginAllowed(origin)),
     credentials: true,
     methods: ['GET', 'POST'],
     allowedHeaders: ['Content-Type', 'Authorization'],
@@ -85,8 +132,8 @@ const world = new GameWorld(
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
-    projectId: firebaseConfig.projectId,
     db: 'supabase',
+    auth: 'supabase',
     supabaseConfigured: isSupabaseConfigured(),
     uptime: process.uptime(),
   });
@@ -94,7 +141,7 @@ app.get('/api/health', (_req, res) => {
 app.use('/api/auth', createAuthRouter());
 app.use('/api/admin', createAdminRouter(world));
 
-// Serve built production SPAs on Cloud Run (Game Client at /, GM Admin at /admin)
+// Serve built production SPAs (Game Client at /, GM Admin at /admin)
 const rootDir = fs.existsSync(path.resolve(process.cwd(), 'client-game/dist'))
   ? process.cwd()
   : path.resolve(process.cwd(), '..');
@@ -133,7 +180,7 @@ async function boot(): Promise<void> {
   }
   world.start();
   httpServer.listen(PORT, HOST, () => {
-    console.log(`[SERVER] Lineage Web RPG running on http://localhost:${PORT}`);
+    console.log(`[SERVER] Lineage Web RPG running on http://${HOST}:${PORT}`);
   });
 }
 

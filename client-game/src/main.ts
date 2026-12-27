@@ -1002,7 +1002,7 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('keydown', onKeyDown);
       socket.disconnect();
-      showLoginScreen('登入憑證已過期，請重新使用 Google 帳號登入。');
+      showLoginScreen('登入憑證已過期，請重新登入帳號。');
     }
   });
 

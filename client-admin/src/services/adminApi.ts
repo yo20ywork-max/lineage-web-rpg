@@ -6,7 +6,7 @@ import type {
   ServerConfig,
   UserProfile,
 } from '@lineage/shared';
-import { auth, signOutGoogle } from '../firebase';
+import { getAccessToken, signOutAuth } from '../auth';
 
 export const ADMIN_API_BASE =
   typeof window !== 'undefined' && window.location.port === '5174'
@@ -29,9 +29,7 @@ function clearStaleAdminTokens(): void {
 
 export class AdminApiClient {
   private async headers(forceRefresh = false): Promise<Record<string, string>> {
-    const user = auth.currentUser;
-    if (!user) throw new Error('請先使用 GM Google 帳號登入。');
-    const token = await user.getIdToken(forceRefresh);
+    const token = await getAccessToken(forceRefresh);
     return {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
@@ -59,11 +57,7 @@ export class AdminApiClient {
       }
       if (res.status === 401) {
         clearStaleAdminTokens();
-        try {
-          await signOutGoogle();
-        } catch {
-          // Ignore sign-out errors
-        }
+        await signOutAuth();
       }
     }
     return res;
@@ -79,12 +73,11 @@ export class AdminApiClient {
 
   async logout(): Promise<void> {
     clearStaleAdminTokens();
-    await signOutGoogle();
+    await signOutAuth();
   }
 
   async connectSocket(): Promise<Socket<AdminServerToClientEvents>> {
-    const user = auth.currentUser;
-    const token = user ? await user.getIdToken(true) : '';
+    const token = await getAccessToken(true).catch(() => '');
     const origin = ADMIN_API_BASE || window.location.origin;
     const socket = io(`${origin}/admin`, {
       auth: { token },
@@ -96,12 +89,11 @@ export class AdminApiClient {
       withCredentials: true,
     });
     socket.io.on('reconnect_attempt', () => {
-      const u = auth.currentUser;
-      if (u) {
-        void u.getIdToken(true).then((fresh) => {
+      void getAccessToken(true)
+        .then((fresh) => {
           socket.auth = { token: fresh };
-        });
-      }
+        })
+        .catch(() => {});
     });
     return socket;
   }

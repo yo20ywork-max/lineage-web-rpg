@@ -1,5 +1,4 @@
-import { useEffect, useState } from 'react';
-import type { Unsubscribe } from 'firebase/firestore';
+import { useEffect, useState, type FormEvent } from 'react';
 import type {
   AdminDashboardMetrics,
   AdminPlayerSummary,
@@ -19,6 +18,7 @@ import {
   Sliders,
   Users,
 } from 'lucide-react';
+import { onAuthSessionChanged, signInWithEmail, signInWithGoogleOAuth } from './auth';
 import { AuditPanel } from './components/AuditPanel';
 import { ConfigPanel } from './components/ConfigPanel';
 import { DashboardPanel } from './components/DashboardPanel';
@@ -26,13 +26,6 @@ import { MailPanel } from './components/MailPanel';
 import { OperationsPanel } from './components/OperationsPanel';
 import { PlayersPanel } from './components/PlayersPanel';
 import { SiegePanel } from './components/SiegePanel';
-import {
-  auth,
-  getStandaloneUrl,
-  isEmbeddedPreview,
-  onAuthStateChanged,
-  signInWithGoogle,
-} from './firebase';
 import { adminApi } from './services/adminApi';
 
 type NavTab = 'dashboard' | 'players' | 'audit' | 'siege' | 'mail' | 'config' | 'operations';
@@ -41,7 +34,8 @@ export function App() {
   const [gmUser, setGmUser] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [loginErr, setLoginErr] = useState<string | null>(null);
-  const [showBrowserLink, setShowBrowserLink] = useState(isEmbeddedPreview());
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
 
   const [tab, setTab] = useState<NavTab>('dashboard');
   const [metrics, setMetrics] = useState<AdminDashboardMetrics | null>(null);
@@ -61,45 +55,31 @@ export function App() {
     }, 5000);
   };
 
-  const hydrateGmUser = async (
-    fbUser: { uid: string; getIdToken: (force?: boolean) => Promise<string> },
-    setProfileUnsub?: (unsub: Unsubscribe | null) => void,
-  ) => {
+  const hydrateGmUser = async () => {
     setAuthLoading(true);
     setLoginErr(null);
     try {
-      await fbUser.getIdToken(true);
       const verified = await adminApi.verifyGm();
       setGmUser(verified);
-      setProfileUnsub?.(null);
     } catch (err) {
       setGmUser(null);
-      setLoginErr(err instanceof Error ? err.message : '此 Google 帳號不具王國中樞管理員權限。');
+      setLoginErr(err instanceof Error ? err.message : '此帳號不具王國中樞管理員權限。');
     } finally {
       setAuthLoading(false);
     }
   };
 
   useEffect(() => {
-    let profileUnsub: Unsubscribe | null = null;
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      profileUnsub?.();
-      profileUnsub = null;
-
-      if (!fbUser) {
+    const unsub = onAuthSessionChanged(async (session) => {
+      if (!session?.user) {
         setGmUser(null);
         setAuthLoading(false);
         return;
       }
-
-      await hydrateGmUser(fbUser, (u) => {
-        profileUnsub?.();
-        profileUnsub = u;
-      });
+      await hydrateGmUser();
     });
 
     return () => {
-      profileUnsub?.();
       unsub();
     };
   }, []);
@@ -156,24 +136,25 @@ export function App() {
     };
   }, [gmUser?.uid]);
 
-  const handleGoogleSignIn = async () => {
+  const handleEmailSignIn = async (e: FormEvent) => {
+    e.preventDefault();
+    setLoginErr(null);
+    setAuthLoading(true);
+    try {
+      await signInWithEmail(email, password);
+      await hydrateGmUser();
+    } catch (err: unknown) {
+      setAuthLoading(false);
+      setLoginErr(err instanceof Error ? err.message : '登入失敗，請重試。');
+    }
+  };
+
+  const handleGoogleOAuth = async () => {
     setLoginErr(null);
     try {
-      const user = await signInWithGoogle();
-      if (user) {
-        await hydrateGmUser(user);
-      }
+      await signInWithGoogleOAuth();
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code ?? '';
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/popup-closed-by-user' ||
-        code === 'auth/cancelled-popup-request' ||
-        code === 'auth/unauthorized-domain'
-      ) {
-        setShowBrowserLink(true);
-      }
-      setLoginErr(err instanceof Error ? err.message : 'Google 登入失敗，請重試。');
+      setLoginErr(err instanceof Error ? err.message : 'Google OAuth 登入失敗，請確認 Supabase 設定。');
     }
   };
 
@@ -205,31 +186,46 @@ export function App() {
             </div>
           )}
 
+          <form onSubmit={handleEmailSignIn} className="space-y-3">
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="GM 管理員信箱 (Email)"
+              required
+              autoComplete="email"
+              className="aden-input"
+            />
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="密碼 (至少 6 字元)"
+              minLength={6}
+              required
+              autoComplete="current-password"
+              className="aden-input"
+            />
+            <button
+              type="submit"
+              disabled={authLoading}
+              className="aden-btn aden-btn-primary w-full py-3 text-sm"
+            >
+              {authLoading ? '正在核驗王國管理官憑證...' : '登入亞丁中樞控制台'}
+            </button>
+          </form>
+
           <button
             type="button"
-            onClick={handleGoogleSignIn}
+            onClick={handleGoogleOAuth}
             disabled={authLoading}
-            className="aden-btn aden-btn-primary w-full py-3 text-sm"
+            className="aden-btn mt-2.5 w-full py-2.5 text-xs"
           >
-            {authLoading ? '正在核驗王國管理官憑證...' : '使用 Google 帳號登入亞丁中樞'}
+            使用 Google OAuth 登入
           </button>
 
-          {showBrowserLink && (
-            <div className="mt-3 text-center">
-              <a
-                href={getStandaloneUrl()}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[#dfc078] hover:underline"
-              >
-                Open in Browser to Sign In
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-            </div>
-          )}
-
           <div className="aden-inset mt-5 flex items-center justify-between p-3 text-xs text-[#9e8e74]">
-            <span>僅限授權 GM 帳號進入</span>
+            <span>僅限 GM_EMAILS 授權帳號進入</span>
             <a href={gameHref} className="font-bold text-[#dfc078] hover:text-[#f8e2a8]">
               返回亞丁紀元世界
             </a>

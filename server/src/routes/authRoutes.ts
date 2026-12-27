@@ -1,31 +1,32 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { CLASSES, type ClassType, type UserProfile } from '@lineage/shared';
+import { verifySupabaseAccessToken } from '../auth/supabaseAuth.js';
+import { getSupabaseAdmin } from '../db/supabaseClient.js';
 import {
   createCharacterDoc,
   findCharacterByName,
   listCharactersByOwner,
-  upsertUserFromFirebase,
+  upsertUserFromAuth,
 } from '../db/supabaseRepo.js';
-import { adminAuth } from '../firebase.js';
 
 interface AuthedRequest extends Request {
   userProfile?: UserProfile;
 }
 
-async function requireFirebaseUser(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
+async function requireSupabaseUser(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
-  const idToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
-  if (!idToken) {
-    res.status(401).json({ error: '請先使用 Google 帳號登入。', code: 'auth/missing-token' });
+  const accessToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+  if (!accessToken) {
+    res.status(401).json({ error: '請先登入冒險者帳號。', code: 'auth/missing-token' });
     return;
   }
 
   let decoded: { uid: string; email?: string; name?: string };
   try {
-    decoded = await adminAuth.verifyIdToken(idToken);
+    decoded = await verifySupabaseAccessToken(accessToken);
   } catch (err: unknown) {
     const e = err as { code?: string; message?: string };
-    console.error('[auth/requireFirebaseUser] verifyIdToken failed:', {
+    console.error('[auth/requireSupabaseUser] token verify failed:', {
       path: req.path,
       code: e?.code,
       message: e?.message,
@@ -38,7 +39,7 @@ async function requireFirebaseUser(req: AuthedRequest, res: Response, next: Next
   }
 
   try {
-    const profile = await upsertUserFromFirebase({
+    const profile = await upsertUserFromAuth({
       uid: decoded.uid,
       email: decoded.email,
       name: decoded.name,
@@ -50,7 +51,7 @@ async function requireFirebaseUser(req: AuthedRequest, res: Response, next: Next
     req.userProfile = profile;
     next();
   } catch (err: unknown) {
-    console.error('[auth/requireFirebaseUser] Supabase profile lookup failed:', {
+    console.error('[auth/requireSupabaseUser] Supabase profile lookup failed:', {
       uid: decoded.uid,
       path: req.path,
       err,
@@ -65,7 +66,67 @@ async function requireFirebaseUser(req: AuthedRequest, res: Response, next: Next
 export function createAuthRouter(): Router {
   const router = Router();
 
-  router.post('/session', requireFirebaseUser, async (req: AuthedRequest, res: Response) => {
+  router.get('/config', (_req: Request, res: Response) => {
+    const supabaseUrl = process.env.SUPABASE_URL?.trim() ?? '';
+    const supabaseAnonKey =
+      process.env.SUPABASE_ANON_KEY?.trim() || process.env.SUPABASE_PUBLISHABLE_KEY?.trim() || '';
+    res.json({
+      supabaseUrl,
+      supabaseAnonKey,
+    });
+  });
+
+  router.post('/register', async (req: Request, res: Response) => {
+    try {
+      const email = String(req.body?.email ?? '').trim().toLowerCase();
+      const password = String(req.body?.password ?? '');
+      const displayName = String(req.body?.displayName ?? '').trim().slice(0, 32);
+
+      if (!email || !email.includes('@') || email.length > 160) {
+        res.status(400).json({ error: '請輸入有效的 Email 信箱。' });
+        return;
+      }
+      if (password.length < 6 || password.length > 128) {
+        res.status(400).json({ error: '密碼長度需為 6~128 字元。' });
+        return;
+      }
+
+      const db = getSupabaseAdmin();
+      const name = displayName || email.split('@')[0] || '冒險者';
+      const { data, error } = await db.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+        user_metadata: {
+          name,
+          display_name: name,
+        },
+      });
+
+      if (error || !data?.user) {
+        const msg = String(error?.message ?? '');
+        if (msg.toLowerCase().includes('already') || msg.toLowerCase().includes('exists')) {
+          res.status(409).json({ error: '此 Email 已經註冊，請直接登入。' });
+          return;
+        }
+        res.status(400).json({ error: msg || '帳號註冊失敗，請稍後再試。' });
+        return;
+      }
+
+      const profile = await upsertUserFromAuth({
+        uid: data.user.id,
+        email: data.user.email ?? email,
+        name,
+      });
+
+      res.status(201).json({ ok: true, user: profile });
+    } catch (err) {
+      console.error('[auth/register]', err);
+      res.status(500).json({ error: '帳號註冊失敗，請稍後再試。' });
+    }
+  });
+
+  router.post('/session', requireSupabaseUser, async (req: AuthedRequest, res: Response) => {
     try {
       const profile = req.userProfile!;
       let characters = await listCharactersByOwner(profile.uid);
@@ -92,7 +153,7 @@ export function createAuthRouter(): Router {
     }
   });
 
-  router.get('/characters', requireFirebaseUser, async (req: AuthedRequest, res: Response) => {
+  router.get('/characters', requireSupabaseUser, async (req: AuthedRequest, res: Response) => {
     try {
       const characters = await listCharactersByOwner(req.userProfile!.uid);
       res.json({ user: req.userProfile, characters });
@@ -102,7 +163,7 @@ export function createAuthRouter(): Router {
     }
   });
 
-  router.post('/characters', requireFirebaseUser, async (req: AuthedRequest, res: Response) => {
+  router.post('/characters', requireSupabaseUser, async (req: AuthedRequest, res: Response) => {
     try {
       const profile = req.userProfile!;
       const existingChars = await listCharactersByOwner(profile.uid);

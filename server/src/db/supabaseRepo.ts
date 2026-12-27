@@ -21,10 +21,10 @@ import {
   type ServerConfig,
   type UserProfile,
 } from '@lineage/shared';
+import { isGmEmail } from '../auth/supabaseAuth.js';
 import { getDefaultBaseStats, totalStatPointsForLevel } from '../game/CombatFormula.js';
 import { getSupabaseAdmin } from './supabaseClient.js';
 
-const OWNER_GM_EMAIL = 'yo20ywork@gmail.com';
 const LOGIN_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
 export const STACKABLE_TEMPLATE_IDS: string[] = ITEM_LIST.filter((i) => i.stackable).map((i) => i.id);
@@ -235,7 +235,7 @@ function buildStarterInventory(characterId: string, classType: ClassType): Inven
   ];
 }
 
-export async function upsertUserFromFirebase(decoded: {
+export async function upsertUserFromAuth(decoded: {
   uid: string;
   email?: string;
   name?: string;
@@ -255,7 +255,7 @@ export async function upsertUserFromFirebase(decoded: {
   if (selErr) throw selErr;
 
   if (existing) {
-    const role: 'player' | 'gm' = email === OWNER_GM_EMAIL ? 'gm' : existing.role;
+    const role: 'player' | 'gm' = isGmEmail(email || existing.email) ? 'gm' : existing.role;
     const needsWrite =
       role !== existing.role ||
       (Boolean(email) && email !== existing.email) ||
@@ -285,7 +285,7 @@ export async function upsertUserFromFirebase(decoded: {
   const { count, error: countErr } = await db.from('accounts').select('uid', { count: 'exact', head: true });
   if (countErr) throw countErr;
 
-  const role: 'player' | 'gm' = email === OWNER_GM_EMAIL || (count ?? 0) === 0 ? 'gm' : 'player';
+  const role: 'player' | 'gm' = isGmEmail(email) || (count ?? 0) === 0 ? 'gm' : 'player';
   const { data: inserted, error: insErr } = await db
     .from('accounts')
     .upsert(

@@ -1,7 +1,7 @@
 import type { Server } from 'socket.io';
 import type { ClientToServerEvents, ServerToClientEvents } from '@lineage/shared';
-import { getUserProfile } from '../db/supabaseRepo.js';
-import { adminAuth } from '../firebase.js';
+import { verifySupabaseAccessToken } from '../auth/supabaseAuth.js';
+import { upsertUserFromAuth } from '../db/supabaseRepo.js';
 import type { GameWorld } from '../game/GameWorld.js';
 
 export function attachGameSocket(
@@ -12,16 +12,20 @@ export function attachGameSocket(
     socket.on('auth:join', async (payload, cb) => {
       let decoded: { uid: string; email?: string; name?: string };
       try {
-        decoded = await adminAuth.verifyIdToken(String(payload?.idToken ?? '').trim());
+        decoded = await verifySupabaseAccessToken(String(payload?.idToken ?? '').trim());
       } catch (err: unknown) {
         const e = err as { code?: string; message?: string };
-        console.error('[gameSocket/auth:join] verifyIdToken failed:', { code: e?.code, message: e?.message });
-        cb?.({ ok: false, error: '登入憑證無效或已過期，請重新使用 Google 帳號登入。' });
+        console.error('[gameSocket/auth:join] verifySupabaseAccessToken failed:', { code: e?.code, message: e?.message });
+        cb?.({ ok: false, error: '登入憑證無效或已過期，請重新登入。' });
         return;
       }
 
       try {
-        const profile = await getUserProfile(decoded.uid);
+        const profile = await upsertUserFromAuth({
+          uid: decoded.uid,
+          email: decoded.email,
+          name: decoded.name,
+        });
         if (!profile || profile.isBanned) {
           cb?.({ ok: false, error: `帳號無法使用或已被封鎖：${profile?.banReason || '違反遊戲規章'}` });
           return;

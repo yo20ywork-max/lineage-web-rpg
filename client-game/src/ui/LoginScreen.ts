@@ -1,4 +1,3 @@
-import type { Unsubscribe } from 'firebase/firestore';
 import {
   CLASSES,
   FIXED_LANDMARK_SPAWNS,
@@ -15,17 +14,16 @@ import {
   type PlayerPublicState,
   type UserProfile,
 } from '@lineage/shared';
+import {
+  onAuthSessionChanged,
+  registerWithEmail,
+  signInWithEmail,
+  signInWithGoogleOAuth,
+} from '../auth.js';
 import { assets } from '../engine/AssetLoader.js';
 import { GameRenderer } from '../engine/GameRenderer.js';
 import { getSvgIcon } from '../engine/ItemIcons.js';
 import { SpriteAtlas } from '../engine/SpriteAtlas.js';
-import {
-  auth,
-  getStandaloneUrl,
-  isEmbeddedPreview,
-  onAuthStateChanged,
-  signInWithGoogle,
-} from '../firebase.js';
 import type { GameClient } from '../net/GameClient.js';
 import { InventoryModal } from './InventoryModal.js';
 import { WorldMapModal } from './WorldMapModal.js';
@@ -41,14 +39,14 @@ export class LoginScreen {
   private selectedCharId: string | null = null;
   private showCreateForm = false;
   private selectedClass: ClassType = 'knight';
+  private authMode: 'login' | 'register' = 'login';
+  private emailDraft = '';
   private errorMsg: string | null = null;
-  private showBrowserSignInLink = false;
   private loading = true;
   private scenicOnly = false;
   private scenicZone: 'village' | 'wilderness' = 'village';
 
-  private authUnsub: Unsubscribe | null = null;
-  private charsUnsub: Unsubscribe | null = null;
+  private authUnsub: (() => void) | null = null;
   private assetUnsub: (() => void) | null = null;
   private previewRenderer: GameRenderer | null = null;
   private scenicVfxTimer: number | null = null;
@@ -65,7 +63,6 @@ export class LoginScreen {
 
   init(initialError?: string): void {
     this.errorMsg = initialError ?? null;
-    this.showBrowserSignInLink = isEmbeddedPreview();
     this.loading = true;
     void assets.loadAll();
     this.assetUnsub?.();
@@ -75,10 +72,8 @@ export class LoginScreen {
     this.render();
 
     this.authUnsub?.();
-    this.authUnsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (!fbUser) {
-        this.charsUnsub?.();
-        this.charsUnsub = null;
+    this.authUnsub = onAuthSessionChanged(async (session) => {
+      if (!session?.user) {
         this.userProfile = null;
         this.characters = [];
         this.selectedCharId = null;
@@ -86,22 +81,19 @@ export class LoginScreen {
         this.render();
         return;
       }
-      await this.hydrateSessionForUser(fbUser);
+      await this.hydrateSessionForUser(session.user.id);
     });
   }
 
   private hydratingUid: string | null = null;
 
-  private async hydrateSessionForUser(fbUser: { uid: string; getIdToken: (force?: boolean) => Promise<string> }): Promise<void> {
-    if (this.hydratingUid === fbUser.uid) return;
-    this.hydratingUid = fbUser.uid;
-    this.charsUnsub?.();
-    this.charsUnsub = null;
+  private async hydrateSessionForUser(uid: string): Promise<void> {
+    if (this.hydratingUid === uid) return;
+    this.hydratingUid = uid;
 
     this.loading = true;
     this.render();
     try {
-      await fbUser.getIdToken(true);
       const session = await this.client.initSession();
       this.userProfile = session.user;
       this.characters = session.characters;
@@ -121,8 +113,6 @@ export class LoginScreen {
   destroy(): void {
     this.authUnsub?.();
     this.authUnsub = null;
-    this.charsUnsub?.();
-    this.charsUnsub = null;
     this.assetUnsub?.();
     this.assetUnsub = null;
     if (this.scenicVfxTimer) {
@@ -149,7 +139,6 @@ export class LoginScreen {
   }
 
   private renderLandingWithLiveWorld(): void {
-    const standaloneUrl = getStandaloneUrl();
     const adminHref = window.location.port === '5173' ? 'http://localhost:5174/admin/' : '/admin/';
 
     const knightHotbar = getDefaultHotbar('knight');
@@ -229,32 +218,44 @@ export class LoginScreen {
               <p>2.5D 等角多人線上奇幻冒險</p>
             </div>
 
-            <div style="background:rgba(12,10,9,0.86);border:1px solid #594426;border-radius:3px;padding:12px;margin-bottom:14px;font-size:12px;color:#d6c7ae;line-height:1.65;">
-              <div style="color:#e8c468;font-weight:700;margin-bottom:4px;">兩萬里無縫亞丁大陸・四大經典職業・武防卷衝裝</div>
-              <div>王族、騎士、妖精、法師自由創角；說話之島主城安全區補給與空間傳送、五大經典地標至深淵祭壇討伐死亡騎士，跨裝置即時同步保存。</div>
+            <div style="display:flex;gap:6px;margin-bottom:12px;">
+              <button type="button" id="btn-mode-login" class="medieval-btn ${this.authMode === 'login' ? 'primary' : ''}" style="flex:1;padding:7px;font-size:13px;">
+                帳號登入
+              </button>
+              <button type="button" id="btn-mode-register" class="medieval-btn ${this.authMode === 'register' ? 'primary' : ''}" style="flex:1;padding:7px;font-size:13px;">
+                一鍵註冊
+              </button>
             </div>
 
             ${this.errorMsg ? `<div class="error-banner">${this.errorMsg}</div>` : ''}
 
-            <button type="button" id="btn-google-signin" class="medieval-btn primary" style="width:100%;padding:12px;font-size:15px;display:flex;align-items:center;justify-content:center;gap:10px;" ${this.loading ? 'disabled' : ''}>
-              ${this.loading ? '正在驗證冒險者身分...' : '使用 Google 帳號登入並開始冒險'}
-            </button>
+            <form id="auth-email-form" style="display:flex;flex-direction:column;gap:9px;">
+              <input id="inp-auth-email" class="medieval-input" type="email" placeholder="輸入電子信箱 (Email)" value="${this.emailDraft.replace(/"/g, '&quot;')}" required autocomplete="email" />
+              <input id="inp-auth-password" class="medieval-input" type="password" placeholder="輸入密碼 (至少 6 字元)" minlength="6" required autocomplete="${this.authMode === 'login' ? 'current-password' : 'new-password'}" />
+              ${
+                this.authMode === 'register'
+                  ? `<input id="inp-auth-displayname" class="medieval-input" type="text" placeholder="冒險者稱呼 (選填)" maxlength="24" />`
+                  : ''
+              }
+              <button type="submit" id="btn-auth-submit" class="medieval-btn primary" style="width:100%;padding:11px;font-size:15px;margin-top:2px;" ${this.loading ? 'disabled' : ''}>
+                ${
+                  this.loading
+                    ? '正在驗證冒險者身分...'
+                    : this.authMode === 'login'
+                      ? '登入並開始冒險'
+                      : '立即註冊並進入亞丁'
+                }
+              </button>
+            </form>
 
-            <button type="button" id="btn-scenic-preview" class="medieval-btn" style="width:100%;margin-top:8px;padding:8px;font-size:13px;">
-              預覽亞丁大陸 2.5D 實景
-            </button>
-
-            ${
-              this.showBrowserSignInLink
-                ? `
-              <div style="margin-top:12px;text-align:center;">
-                <a href="${standaloneUrl}" target="_blank" rel="noopener noreferrer" class="medieval-btn" style="display:inline-block;text-decoration:none;color:#e8c468;">
-                  Open in Browser to Sign In
-                </a>
-              </div>
-            `
-                : ''
-            }
+            <div style="display:flex;gap:8px;margin-top:8px;">
+              <button type="button" id="btn-google-oauth" class="medieval-btn" style="flex:1;padding:8px;font-size:12px;" ${this.loading ? 'disabled' : ''}>
+                Google OAuth 登入
+              </button>
+              <button type="button" id="btn-scenic-preview" class="medieval-btn" style="flex:1;padding:8px;font-size:12px;">
+                預覽 2.5D 實景
+              </button>
+            </div>
 
             <div class="quick-accounts" style="text-align:center;">
               <div>支援手機、平板與電腦瀏覽器即時同步遊玩</div>
@@ -546,24 +547,49 @@ export class LoginScreen {
       this.render();
     });
 
-    this.container.querySelector('#btn-google-signin')?.addEventListener('click', async () => {
+    this.container.querySelector('#btn-mode-login')?.addEventListener('click', () => {
+      this.emailDraft = (this.container.querySelector('#inp-auth-email') as HTMLInputElement | null)?.value ?? this.emailDraft;
+      this.authMode = 'login';
       this.errorMsg = null;
+      this.render();
+    });
+    this.container.querySelector('#btn-mode-register')?.addEventListener('click', () => {
+      this.emailDraft = (this.container.querySelector('#inp-auth-email') as HTMLInputElement | null)?.value ?? this.emailDraft;
+      this.authMode = 'register';
+      this.errorMsg = null;
+      this.render();
+    });
+
+    this.container.querySelector('#auth-email-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      this.errorMsg = null;
+      const email = (this.container.querySelector('#inp-auth-email') as HTMLInputElement).value.trim();
+      const password = (this.container.querySelector('#inp-auth-password') as HTMLInputElement).value;
+      const displayName = (this.container.querySelector('#inp-auth-displayname') as HTMLInputElement | null)?.value?.trim();
+      this.emailDraft = email;
+      this.loading = true;
+      this.render();
       try {
-        const user = await signInWithGoogle();
-        if (user) {
-          await this.hydrateSessionForUser(user);
+        const session =
+          this.authMode === 'register'
+            ? await registerWithEmail(email, password, displayName)
+            : await signInWithEmail(email, password);
+        if (session?.user) {
+          await this.hydrateSessionForUser(session.user.id);
         }
       } catch (err: unknown) {
-        const code = (err as { code?: string })?.code ?? '';
-        if (
-          code === 'auth/popup-blocked' ||
-          code === 'auth/popup-closed-by-user' ||
-          code === 'auth/cancelled-popup-request' ||
-          code === 'auth/unauthorized-domain'
-        ) {
-          this.showBrowserSignInLink = true;
-        }
-        this.errorMsg = err instanceof Error ? err.message : 'Google 登入失敗，請重試。';
+        this.loading = false;
+        this.errorMsg = err instanceof Error ? err.message : '帳號驗證失敗，請重試。';
+        this.render();
+      }
+    });
+
+    this.container.querySelector('#btn-google-oauth')?.addEventListener('click', async () => {
+      this.errorMsg = null;
+      try {
+        await signInWithGoogleOAuth();
+      } catch (err: unknown) {
+        this.errorMsg = err instanceof Error ? err.message : 'Google OAuth 登入失敗，請確認 Supabase 後台已啟用 Google Provider。';
         this.render();
       }
     });
@@ -592,7 +618,7 @@ export class LoginScreen {
                   ? `<a href="${adminHref}" target="_blank" rel="noopener noreferrer" class="medieval-btn" style="text-decoration:none;color:#e8c468;">開啟 GM 中樞</a>`
                   : ''
               }
-              <button class="medieval-btn" id="btn-logout">登出 Google 帳號</button>
+              <button class="medieval-btn" id="btn-logout">登出帳號</button>
             </div>
           </div>
 

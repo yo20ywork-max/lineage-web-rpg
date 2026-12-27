@@ -8,10 +8,10 @@ import {
   type MapId,
   type UserProfile,
 } from '@lineage/shared';
-import { upsertUserFromFirebase } from '../db/supabaseRepo.js';
+import { verifySupabaseAccessToken } from '../auth/supabaseAuth.js';
+import { upsertUserFromAuth } from '../db/supabaseRepo.js';
 import { listAllPledgesDoc } from '../db/phase2Repo.js';
 import { getEventBonusCache, saveEventBonusDoc } from '../db/phase3Repo.js';
-import { adminAuth } from '../firebase.js';
 import { auditLogger } from '../game/AuditLogger.js';
 import type { GameWorld } from '../game/GameWorld.js';
 
@@ -21,18 +21,18 @@ interface GmRequest extends Request {
 
 async function requireGm(req: GmRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
-  const idToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
-  if (!idToken) {
-    res.status(401).json({ error: '請先使用 GM 管理員 Google 帳號登入。', code: 'auth/missing-token' });
+  const accessToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+  if (!accessToken) {
+    res.status(401).json({ error: '請先使用 GM 管理員帳號登入。', code: 'auth/missing-token' });
     return;
   }
 
   let decoded: { uid: string; email?: string; name?: string };
   try {
-    decoded = await adminAuth.verifyIdToken(idToken);
+    decoded = await verifySupabaseAccessToken(accessToken);
   } catch (err: unknown) {
     const e = err as { code?: string; message?: string };
-    console.error('[admin/requireGm] verifyIdToken failed:', {
+    console.error('[admin/requireGm] verifySupabaseAccessToken failed:', {
       path: req.path,
       code: e?.code,
       message: e?.message,
@@ -45,13 +45,13 @@ async function requireGm(req: GmRequest, res: Response, next: NextFunction): Pro
   }
 
   try {
-    const profile = await upsertUserFromFirebase({
+    const profile = await upsertUserFromAuth({
       uid: decoded.uid,
       email: decoded.email,
       name: decoded.name,
     });
     if (profile.isBanned || profile.role !== 'gm') {
-      res.status(403).json({ error: '此 Google 帳號不具 GM 管理員權限。' });
+      res.status(403).json({ error: '此帳號不具 GM 管理員權限。' });
       return;
     }
     req.gmProfile = profile;
