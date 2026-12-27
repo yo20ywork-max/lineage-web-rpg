@@ -53,6 +53,10 @@ function isQuotaCoolingDown(): boolean {
   return Date.now() < quotaBlockedUntil;
 }
 
+export function isFirestoreQuotaLimited(): boolean {
+  return isQuotaCoolingDown();
+}
+
 function tripQuotaBreaker(context: string): void {
   const wasActive = isQuotaCoolingDown();
   quotaBlockedUntil = Date.now() + QUOTA_COOLDOWN_MS;

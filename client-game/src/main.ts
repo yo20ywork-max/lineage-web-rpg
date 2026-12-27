@@ -110,11 +110,8 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
       <!-- Pet & Summon Sidebar -->
       <div id="pet-panel-root" class="pet-panel-root"></div>
 
-      <!-- Top-Right Streaming Radar Minimap & Menu Buttons -->
-      <div class="hud-top-right">
-        <div class="medieval-panel minimap-wrap">
-          <canvas id="minimap-canvas" width="152" height="152"></canvas>
-        </div>
+      <!-- Top-Center Quick Action Toolbar (between Nameplate & Minimap) -->
+      <div class="hud-top-menu-bar">
         <div class="quick-menu-row">
           <button class="medieval-btn primary" id="btn-open-inv">行囊與衝裝 (I)</button>
           <button class="medieval-btn" id="btn-open-skills">技能書 (K)</button>
@@ -130,6 +127,13 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
           <button class="medieval-btn" id="btn-toggle-audio">${audio.isMuted() ? '音效：關' : '音效：開'}</button>
           ${userProfile.role === 'gm' ? `<a href="${adminHref}" target="_blank" rel="noopener noreferrer" class="medieval-btn" style="text-decoration:none;color:#e8c468;">GM 中樞</a>` : ''}
           <button class="medieval-btn" id="btn-switch-char">切換角色</button>
+        </div>
+      </div>
+
+      <!-- Top-Right Streaming Radar Minimap -->
+      <div class="hud-top-right">
+        <div class="medieval-panel minimap-wrap">
+          <canvas id="minimap-canvas" width="152" height="152"></canvas>
         </div>
       </div>
 

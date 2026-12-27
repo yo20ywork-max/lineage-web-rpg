@@ -263,7 +263,7 @@ select {
 /* Top Marquee Announcement */
 .announcement-bar {
   position: absolute;
-  top: 10px;
+  top: 56px;
   left: 50%;
   transform: translateX(-50%);
   min-width: 440px;
@@ -318,7 +318,7 @@ select {
 
 .gm-toast {
   position: absolute;
-  top: 62px;
+  top: 102px;
   left: 50%;
   transform: translateX(-50%);
   background: linear-gradient(180deg, rgba(84, 52, 16, 0.96), rgba(34, 20, 7, 0.96));
@@ -339,7 +339,7 @@ select {
 
 .reconnect-banner {
   position: absolute;
-  top: 10px;
+  top: 56px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 65;
@@ -406,7 +406,7 @@ select {
   color: #f6ceca;
 }
 
-/* Top-Right Minimap & Controls */
+/* Top-Right Minimap */
 .hud-top-right {
   position: absolute;
   top: 12px;
@@ -416,6 +416,18 @@ select {
   align-items: flex-end;
   gap: 8px;
   z-index: 20;
+}
+
+/* Top-Center Quick Action Toolbar (sits cleanly between top-left nameplate and top-right minimap) */
+.hud-top-menu-bar {
+  position: absolute;
+  top: 12px;
+  left: 278px;
+  right: 184px;
+  z-index: 26;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
 }
 
 .minimap-wrap {
@@ -433,9 +445,17 @@ select {
 
 .quick-menu-row {
   display: flex;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: center;
+  align-items: center;
+  pointer-events: auto;
+}
+
+.quick-menu-row .medieval-btn {
+  padding: 5px 9px;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 /* Bottom-Left Chat Box */

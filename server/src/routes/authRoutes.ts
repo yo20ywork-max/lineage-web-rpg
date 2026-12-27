@@ -3,6 +3,7 @@ import { CLASSES, type ClassType, type UserProfile } from '@lineage/shared';
 import {
   createCharacterDoc,
   findCharacterByName,
+  isFirestoreQuotaLimited,
   listCharactersByOwner,
   upsertUserFromFirebase,
 } from '../db/firestoreRepo.js';
@@ -69,6 +70,15 @@ export function createAuthRouter(): Router {
     try {
       const profile = req.userProfile!;
       let characters = await listCharactersByOwner(profile.uid);
+      // Never auto-create a phantom starter character when Firestore daily quota is exhausted
+      if (characters.length === 0 && isFirestoreQuotaLimited()) {
+        res.status(503).json({
+          error:
+            '資料庫免費方案今日配額已達上限（每日將於台灣時間下午 16:00 重置），暫時無法讀取角色資料。您原本的角色皆安全保存於雲端資料庫中，為避免產生重複臨時角色已暫停自動創角，請待配額重置或升級方案後再試。',
+          code: 'db/quota-exhausted',
+        });
+        return;
+      }
       // Auto-create a starter Lv.5 Knight on first sign-in so players can jump right in!
       if (characters.length === 0) {
         const baseName = (profile.displayName || '亞丁勇者').replace(/\s+/g, '').slice(0, 8) || '亞丁勇者';
