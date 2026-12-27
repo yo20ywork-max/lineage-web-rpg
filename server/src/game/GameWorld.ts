@@ -77,8 +77,8 @@ import {
   listAllUsers,
   saveCharacterDoc,
   setUserBan,
-} from '../db/firestoreRepo.js';
-import { getEventBonusCache } from '../db/phase3Repo.js';
+} from '../db/supabaseRepo.js';
+import { getEventBonusCache, initEventBonusCache } from '../db/phase3Repo.js';
 import { auditLogger } from './AuditLogger.js';
 import {
   computeDerivedCharacterStats,
@@ -377,6 +377,7 @@ export class GameWorld {
   async init(): Promise<void> {
     await this.configManager.init();
     await this.siegeManager.init();
+    await initEventBonusCache();
     const existingLogs = await getRecentEventLogsDoc(1);
     if (existingLogs.length === 0) {
       await insertEventLogDoc('system', '亞丁大陸兩萬里無縫串流伺服器初始化完成，冒險正式展開。');

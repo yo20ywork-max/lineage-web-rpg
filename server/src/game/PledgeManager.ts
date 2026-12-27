@@ -7,8 +7,15 @@ import {
   type PledgeRank,
   type PledgeSummary,
 } from '@lineage/shared';
-import { addItemToInventoryArray, consumeItemFromInventoryArray, saveCharacterDoc } from '../db/firestoreRepo.js';
-import { deletePledgeDoc, getPledgeByIdDoc, listAllPledgesDoc, savePledgeDoc } from '../db/phase2Repo.js';
+import { saveCharacterDoc } from '../db/supabaseRepo.js';
+import {
+  deletePledgeDoc,
+  execPledgeDepositTx,
+  execPledgeWithdrawTx,
+  getPledgeByIdDoc,
+  listAllPledgesDoc,
+  savePledgeDoc,
+} from '../db/phase2Repo.js';
 import { auditLogger } from './AuditLogger.js';
 import type { SocialHost, SocialPlayerRef } from './SocialTypes.js';
 import { txLock } from './TransactionLock.js';
@@ -314,19 +321,30 @@ export class PledgeManager {
       if (payload.gold && payload.gold > 0) {
         const amt = Math.min(Math.floor(player.gold), Math.floor(payload.gold));
         if (amt <= 0) return;
-        player.gold -= amt;
-        pledge.warehouseGold += amt;
-        await savePledgeDoc(pledge);
-        await this.host.persistAndSync(player);
-        await this.broadcastPledgeState(pledge);
-        await this.broadcastPledgeChat(pledge, `【${player.name}】向盟倉捐獻了 ${amt.toLocaleString()} 金幣。`);
-        void auditLogger.record({
+        const audit = auditLogger.prepare({
           type: 'pledge_deposit',
           actorCharId: player.id,
           actorName: player.name,
           goldDelta: amt,
           summary: `向血盟【${pledge.name}】盟倉存入 ${amt.toLocaleString()} 金幣`,
         });
+
+        await saveCharacterDoc({ id: player.id, gold: Math.round(player.gold), inventory: player.inventory });
+        const txRes = await execPledgeDepositTx({
+          charId: player.id,
+          pledgeId,
+          gold: amt,
+          auditId: audit.id,
+          auditSummary: audit.summary,
+          auditFlagged: audit.flagged,
+          auditFlagReason: audit.flagReason,
+        });
+        player.gold = txRes.charGold;
+        player.inventory = txRes.charInventory;
+        await this.host.persistAndSync(player);
+        await this.broadcastPledgeState(txRes.pledge);
+        await this.broadcastPledgeChat(txRes.pledge, `【${player.name}】向盟倉捐獻了 ${amt.toLocaleString()} 金幣。`);
+        auditLogger.emitPrepared(audit);
         return;
       }
 
@@ -336,26 +354,32 @@ export class PledgeManager {
         const tpl = getItemTemplate(item.itemTemplateId);
         if (!tpl) return;
         const qty = Math.max(1, Math.min(item.quantity, Math.floor(payload.quantity ?? item.quantity)));
-        player.inventory = consumeItemFromInventoryArray(player.inventory, item.id, qty);
-        pledge.warehouseItems = addItemToInventoryArray(
-          pledge.id,
-          pledge.warehouseItems,
-          item.itemTemplateId,
-          qty,
-          item.enchantLevel,
-        );
-        this.host.recalcStats(player);
-        await savePledgeDoc(pledge);
-        await this.host.persistAndSync(player);
-        await this.broadcastPledgeState(pledge);
         const ench = item.enchantLevel > 0 ? `+${item.enchantLevel} ` : '';
-        await this.broadcastPledgeChat(pledge, `【${player.name}】存入盟倉：【${ench}${tpl.name}】x${qty}。`);
-        void auditLogger.record({
+        const audit = auditLogger.prepare({
           type: 'pledge_deposit',
           actorCharId: player.id,
           actorName: player.name,
           summary: `存入血盟【${pledge.name}】盟倉【${ench}${tpl.name}】x${qty}`,
         });
+
+        await saveCharacterDoc({ id: player.id, gold: Math.round(player.gold), inventory: player.inventory });
+        const txRes = await execPledgeDepositTx({
+          charId: player.id,
+          pledgeId,
+          itemId: item.id,
+          qty,
+          auditId: audit.id,
+          auditSummary: audit.summary,
+          auditFlagged: audit.flagged,
+          auditFlagReason: audit.flagReason,
+        });
+        player.gold = txRes.charGold;
+        player.inventory = txRes.charInventory;
+        this.host.recalcStats(player);
+        await this.host.persistAndSync(player);
+        await this.broadcastPledgeState(txRes.pledge);
+        await this.broadcastPledgeChat(txRes.pledge, `【${player.name}】存入盟倉：【${ench}${tpl.name}】x${qty}。`);
+        auditLogger.emitPrepared(audit);
       }
     });
   }
@@ -377,19 +401,30 @@ export class PledgeManager {
       if (payload.gold && payload.gold > 0) {
         const amt = Math.min(Math.floor(pledge.warehouseGold), Math.floor(payload.gold));
         if (amt <= 0) return;
-        pledge.warehouseGold -= amt;
-        player.gold += amt;
-        await savePledgeDoc(pledge);
-        await this.host.persistAndSync(player);
-        await this.broadcastPledgeState(pledge);
-        await this.broadcastPledgeChat(pledge, `【${player.name}】從盟倉提領了 ${amt.toLocaleString()} 金幣。`);
-        void auditLogger.record({
+        const audit = auditLogger.prepare({
           type: 'pledge_withdraw',
           actorCharId: player.id,
           actorName: player.name,
           goldDelta: amt,
           summary: `從血盟【${pledge.name}】盟倉領出 ${amt.toLocaleString()} 金幣`,
         });
+
+        await saveCharacterDoc({ id: player.id, gold: Math.round(player.gold), inventory: player.inventory });
+        const txRes = await execPledgeWithdrawTx({
+          charId: player.id,
+          pledgeId,
+          gold: amt,
+          auditId: audit.id,
+          auditSummary: audit.summary,
+          auditFlagged: audit.flagged,
+          auditFlagReason: audit.flagReason,
+        });
+        player.gold = txRes.charGold;
+        player.inventory = txRes.charInventory;
+        await this.host.persistAndSync(player);
+        await this.broadcastPledgeState(txRes.pledge);
+        await this.broadcastPledgeChat(txRes.pledge, `【${player.name}】從盟倉提領了 ${amt.toLocaleString()} 金幣。`);
+        auditLogger.emitPrepared(audit);
         return;
       }
 
@@ -399,26 +434,32 @@ export class PledgeManager {
         const tpl = getItemTemplate(wItem.itemTemplateId);
         if (!tpl) return;
         const qty = Math.max(1, Math.min(wItem.quantity, Math.floor(payload.quantity ?? wItem.quantity)));
-        pledge.warehouseItems = consumeItemFromInventoryArray(pledge.warehouseItems, wItem.id, qty);
-        player.inventory = addItemToInventoryArray(
-          player.id,
-          player.inventory,
-          wItem.itemTemplateId,
-          qty,
-          wItem.enchantLevel,
-        );
-        this.host.recalcStats(player);
-        await savePledgeDoc(pledge);
-        await this.host.persistAndSync(player);
-        await this.broadcastPledgeState(pledge);
         const ench = wItem.enchantLevel > 0 ? `+${wItem.enchantLevel} ` : '';
-        await this.broadcastPledgeChat(pledge, `【${player.name}】從盟倉領出：【${ench}${tpl.name}】x${qty}。`);
-        void auditLogger.record({
+        const audit = auditLogger.prepare({
           type: 'pledge_withdraw',
           actorCharId: player.id,
           actorName: player.name,
           summary: `從血盟【${pledge.name}】盟倉領出【${ench}${tpl.name}】x${qty}`,
         });
+
+        await saveCharacterDoc({ id: player.id, gold: Math.round(player.gold), inventory: player.inventory });
+        const txRes = await execPledgeWithdrawTx({
+          charId: player.id,
+          pledgeId,
+          itemId: wItem.id,
+          qty,
+          auditId: audit.id,
+          auditSummary: audit.summary,
+          auditFlagged: audit.flagged,
+          auditFlagReason: audit.flagReason,
+        });
+        player.gold = txRes.charGold;
+        player.inventory = txRes.charInventory;
+        this.host.recalcStats(player);
+        await this.host.persistAndSync(player);
+        await this.broadcastPledgeState(txRes.pledge);
+        await this.broadcastPledgeChat(txRes.pledge, `【${player.name}】從盟倉領出：【${ench}${tpl.name}】x${qty}。`);
+        auditLogger.emitPrepared(audit);
       }
     });
   }

@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@lineage/shared": "*",
+    "@supabase/supabase-js": "2.121.0",
     "cors": "^2.8.5",
     "express": "^4.21.2",
     "firebase-admin": "^13.0.2",

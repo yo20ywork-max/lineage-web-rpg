@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { getItemTemplate, type TradeOfferItem, type TradeSessionState } from '@lineage/shared';
-import { addItemToInventoryArray, consumeItemFromInventoryArray } from '../db/firestoreRepo.js';
+import { execTradeTx } from '../db/phase2Repo.js';
+import { saveCharacterDoc } from '../db/supabaseRepo.js';
 import { auditLogger } from './AuditLogger.js';
 import type { SocialHost, SocialPlayerRef } from './SocialTypes.js';
 import { txLock } from './TransactionLock.js';
@@ -172,7 +173,7 @@ export class TradeManager {
     if (!ctx.session.a.confirmed || !ctx.session.b.confirmed) return;
 
     const { session } = ctx;
-    // Atomic dual-character lock to guarantee zero duplication or double-spend
+    // Atomic dual-character lock + PostgreSQL native transaction to guarantee zero duplication or double-spend
     await txLock.withLock([`char:${session.a.charId}`, `char:${session.b.charId}`], async () => {
       if (!this.sessions.has(session.tradeId)) return;
       const pA = this.host.getOnlinePlayer(session.a.charId);
@@ -182,7 +183,7 @@ export class TradeManager {
         return;
       }
 
-      // Re-verify gold & items under lock
+      // Re-verify gold & items under lock before flushing and calling Postgres RPC
       if (pA.gold < session.a.gold || pB.gold < session.b.gold) {
         this.closeSession(session, '金幣餘額不足，交易已中止。', false);
         return;
@@ -202,26 +203,9 @@ export class TradeManager {
         }
       }
 
-      // Execute atomic swap
-      pA.gold = pA.gold - session.a.gold + session.b.gold;
-      pB.gold = pB.gold - session.b.gold + session.a.gold;
-
-      for (const offer of session.a.items) {
-        pA.inventory = consumeItemFromInventoryArray(pA.inventory, offer.inventoryItemId, offer.quantity);
-        pB.inventory = addItemToInventoryArray(pB.id, pB.inventory, offer.itemTemplateId, offer.quantity, offer.enchantLevel);
-      }
-      for (const offer of session.b.items) {
-        pB.inventory = consumeItemFromInventoryArray(pB.inventory, offer.inventoryItemId, offer.quantity);
-        pA.inventory = addItemToInventoryArray(pA.id, pA.inventory, offer.itemTemplateId, offer.quantity, offer.enchantLevel);
-      }
-
-      this.host.recalcStats(pA);
-      this.host.recalcStats(pB);
-      await Promise.all([this.host.persistAndSync(pA), this.host.persistAndSync(pB)]);
-
       const aSummary = `${session.a.gold.toLocaleString()}金 + ${session.a.items.length}項`;
       const bSummary = `${session.b.gold.toLocaleString()}金 + ${session.b.items.length}項`;
-      void auditLogger.record({
+      const audit = auditLogger.prepare({
         type: 'trade',
         actorCharId: pA.id,
         actorName: pA.name,
@@ -231,6 +215,40 @@ export class TradeManager {
         summary: `面對面交易完成：${pA.name} (${aSummary}) ⇄ ${pB.name} (${bSummary})`,
       });
 
+      try {
+        await Promise.all([
+          saveCharacterDoc({ id: pA.id, gold: Math.round(pA.gold), inventory: pA.inventory }),
+          saveCharacterDoc({ id: pB.id, gold: Math.round(pB.gold), inventory: pB.inventory }),
+        ]);
+
+        const txRes = await execTradeTx({
+          charAId: pA.id,
+          charBId: pB.id,
+          aGold: session.a.gold,
+          bGold: session.b.gold,
+          aItems: session.a.items,
+          bItems: session.b.items,
+          auditId: audit.id,
+          auditSummary: audit.summary,
+          auditFlagged: audit.flagged,
+          auditFlagReason: audit.flagReason,
+        });
+
+        pA.gold = txRes.aGold;
+        pA.inventory = txRes.aInventory;
+        pB.gold = txRes.bGold;
+        pB.inventory = txRes.bInventory;
+      } catch (err) {
+        console.error('[TradeManager] Atomic trade RPC failed:', err);
+        this.closeSession(session, '交易驗證失敗或道具狀態已異動，交易已安全中止。', false);
+        return;
+      }
+
+      this.host.recalcStats(pA);
+      this.host.recalcStats(pB);
+      await Promise.all([this.host.persistAndSync(pA), this.host.persistAndSync(pB)]);
+
+      auditLogger.emitPrepared(audit);
       this.host.sendChat(pA, 'system', `[交易完成] 與【${pB.name}】的安全交易已完成！`);
       this.host.sendChat(pB, 'system', `[交易完成] 與【${pA.name}】的安全交易已完成！`);
       this.closeSession(session, '交易已完成。', true);

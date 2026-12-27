@@ -1,6 +1,6 @@
 import type { Namespace } from 'socket.io';
 import type { AdminServerToClientEvents } from '@lineage/shared';
-import { getUserProfile } from '../db/firestoreRepo.js';
+import { getUserProfile } from '../db/supabaseRepo.js';
 import { adminAuth } from '../firebase.js';
 import type { GameWorld } from '../game/GameWorld.js';
 

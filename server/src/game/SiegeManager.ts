@@ -6,7 +6,8 @@ import {
   type CastlePublicState,
   type MapId,
 } from '@lineage/shared';
-import { listCastlesDoc, saveCastleDoc } from '../db/phase3Repo.js';
+import { execSiegeWithdrawTreasuryTx, listCastlesDoc, saveCastleDoc } from '../db/phase3Repo.js';
+import { saveCharacterDoc } from '../db/supabaseRepo.js';
 import { txLock } from './TransactionLock.js';
 import type { SocialHost, SocialPlayerRef } from './SocialTypes.js';
 
@@ -261,11 +262,12 @@ export class SiegeManager {
         this.host.sendChat(player, 'system', `${castle.name} 國庫目前尚無累積稅金。`);
         return;
       }
-      const amount = castle.treasuryGold;
-      castle.treasuryGold = 0;
-      player.gold += amount;
+      await saveCharacterDoc({ id: player.id, gold: Math.round(player.gold), inventory: player.inventory });
       await saveCastleDoc(castle);
-      this.host.sendChat(player, 'loot', `已自 ${castle.name} 國庫提領稅收 ${amount.toLocaleString()} 金幣！`);
+      const txRes = await execSiegeWithdrawTreasuryTx({ charId: player.id, castleId });
+      this.castles.set(castleId, txRes.castle);
+      player.gold = txRes.charGold;
+      this.host.sendChat(player, 'loot', `已自 ${castle.name} 國庫提領稅收 ${txRes.amount.toLocaleString()} 金幣！`);
       await this.host.persistAndSync(player);
       this.host.broadcastSiegeState(this.getPublicStates());
     });

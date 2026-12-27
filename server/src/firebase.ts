@@ -2,11 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore } from 'firebase-admin/firestore';
 
 interface FirebaseAppletConfig {
   projectId: string;
-  firestoreDatabaseId: string;
 }
 
 function loadFirebaseConfig(): FirebaseAppletConfig {
@@ -17,14 +15,13 @@ function loadFirebaseConfig(): FirebaseAppletConfig {
   for (const p of candidates) {
     if (fs.existsSync(p)) {
       const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as FirebaseAppletConfig;
-      if (parsed.projectId && parsed.firestoreDatabaseId) {
-        return parsed;
+      if (parsed.projectId) {
+        return { projectId: parsed.projectId };
       }
     }
   }
   return {
     projectId: process.env.GOOGLE_CLOUD_PROJECT || 'qualified-might-rc70r',
-    firestoreDatabaseId: process.env.FIRESTORE_DATABASE_ID || 'lineage-rpg-db',
   };
 }
 
@@ -37,5 +34,3 @@ export const adminApp =
   });
 
 export const adminAuth = getAuth(adminApp);
-export const firestore = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
-firestore.settings({ ignoreUndefinedProperties: true });

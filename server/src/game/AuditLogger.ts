@@ -10,10 +10,12 @@ export class AuditLogger {
     this.listeners.push(cb);
   }
 
-  async record(input: Omit<AuditLogEntry, 'id' | 'createdAt' | 'flagged' | 'flagReason'> & {
-    flagged?: boolean;
-    flagReason?: string;
-  }): Promise<AuditLogEntry> {
+  prepare(
+    input: Omit<AuditLogEntry, 'id' | 'createdAt' | 'flagged' | 'flagReason'> & {
+      flagged?: boolean;
+      flagReason?: string;
+    },
+  ): AuditLogEntry {
     const now = Date.now();
     const timestamps = (this.recentByActor.get(input.actorCharId) ?? []).filter((t) => now - t <= 60_000);
     timestamps.push(now);
@@ -30,7 +32,7 @@ export class AuditLogger {
       flagReason = `大額金幣流轉警示（單筆 ${Math.abs(input.goldDelta ?? 0).toLocaleString()} 金幣）`;
     }
 
-    const entry: AuditLogEntry = {
+    return {
       id: `aud_${crypto.randomUUID().slice(0, 10)}`,
       type: input.type,
       actorCharId: input.actorCharId,
@@ -43,8 +45,9 @@ export class AuditLogger {
       flagReason,
       createdAt: new Date(now).toISOString(),
     };
+  }
 
-    void saveAuditLogDoc(entry);
+  emitPrepared(entry: AuditLogEntry): void {
     for (const cb of this.listeners) {
       try {
         cb(entry);
@@ -52,12 +55,24 @@ export class AuditLogger {
         // Ignore listener error
       }
     }
+  }
+
+  async record(
+    input: Omit<AuditLogEntry, 'id' | 'createdAt' | 'flagged' | 'flagReason'> & {
+      flagged?: boolean;
+      flagReason?: string;
+    },
+  ): Promise<AuditLogEntry> {
+    const entry = this.prepare(input);
+    void saveAuditLogDoc(entry).catch((err) => {
+      console.error('[AuditLogger] Failed to persist audit log:', err);
+    });
+    this.emitPrepared(entry);
     return entry;
   }
 
   async getRecent(limit = 80, flaggedOnly = false): Promise<AuditLogEntry[]> {
-    const all = await listRecentAuditLogsDoc(limit * 2);
-    return (flaggedOnly ? all.filter((e) => e.flagged) : all).slice(0, limit);
+    return listRecentAuditLogsDoc(limit, flaggedOnly);
   }
 }
 

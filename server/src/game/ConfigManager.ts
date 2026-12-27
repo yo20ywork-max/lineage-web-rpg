@@ -1,5 +1,5 @@
 import type { ServerConfig } from '@lineage/shared';
-import { getServerConfigDoc, setServerConfigDoc } from '../db/firestoreRepo.js';
+import { getServerConfigDoc, setServerConfigDoc } from '../db/supabaseRepo.js';
 
 export class ConfigManager {
   private current: ServerConfig = {

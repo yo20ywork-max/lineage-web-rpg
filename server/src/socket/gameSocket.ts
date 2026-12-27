@@ -1,6 +1,6 @@
 import type { Server } from 'socket.io';
 import type { ClientToServerEvents, ServerToClientEvents } from '@lineage/shared';
-import { getUserProfile } from '../db/firestoreRepo.js';
+import { getUserProfile } from '../db/supabaseRepo.js';
 import { adminAuth } from '../firebase.js';
 import type { GameWorld } from '../game/GameWorld.js';
 
@@ -29,7 +29,7 @@ export function attachGameSocket(
         const res = await world.joinPlayer(socket, decoded.uid, String(payload.characterId));
         cb?.(res);
       } catch (err: unknown) {
-        console.error('[gameSocket/auth:join] joinPlayer/Firestore failed:', { uid: decoded.uid, err });
+        console.error('[gameSocket/auth:join] joinPlayer/Supabase failed:', { uid: decoded.uid, err });
         cb?.({ ok: false, error: '伺服器資料庫暫時忙碌，請稍候數秒再重試。' });
       }
     });

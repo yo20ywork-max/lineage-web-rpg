@@ -9,6 +9,7 @@ import type {
   ClientToServerEvents,
   ServerToClientEvents,
 } from '@lineage/shared';
+import { isSupabaseConfigured } from './db/supabaseClient.js';
 import { firebaseConfig } from './firebase.js';
 import { ConfigManager } from './game/ConfigManager.js';
 import { GameWorld } from './game/GameWorld.js';
@@ -85,7 +86,8 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     projectId: firebaseConfig.projectId,
-    databaseId: firebaseConfig.firestoreDatabaseId,
+    db: 'supabase',
+    supabaseConfigured: isSupabaseConfigured(),
     uptime: process.uptime(),
   });
 });
@@ -127,7 +129,7 @@ async function boot(): Promise<void> {
   try {
     await world.init();
   } catch (err) {
-    console.warn('[SERVER] world.init() degraded (Firestore unavailable); starting with defaults/local cache:', err);
+    console.warn('[SERVER] world.init() degraded (Supabase unavailable or unconfigured); starting with defaults:', err);
   }
   world.start();
   httpServer.listen(PORT, HOST, () => {

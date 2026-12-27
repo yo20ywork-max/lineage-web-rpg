@@ -8,7 +8,7 @@ import {
   type MapId,
   type UserProfile,
 } from '@lineage/shared';
-import { upsertUserFromFirebase } from '../db/firestoreRepo.js';
+import { upsertUserFromFirebase } from '../db/supabaseRepo.js';
 import { listAllPledgesDoc } from '../db/phase2Repo.js';
 import { getEventBonusCache, saveEventBonusDoc } from '../db/phase3Repo.js';
 import { adminAuth } from '../firebase.js';
@@ -57,7 +57,7 @@ async function requireGm(req: GmRequest, res: Response, next: NextFunction): Pro
     req.gmProfile = profile;
     next();
   } catch (err: unknown) {
-    console.error('[admin/requireGm] Firestore profile lookup failed:', {
+    console.error('[admin/requireGm] Supabase profile lookup failed:', {
       uid: decoded.uid,
       path: req.path,
       err,
