@@ -1,12 +1,15 @@
 import {
   createChunkCache,
+  getTileAtMap,
   hash2i,
   isInSafeZone,
   MAP_HEIGHT,
   MAP_WIDTH,
+  MAPS,
   SAFE_ZONE,
   TILE_TYPE_LIST,
   CHUNK_SIZE,
+  type MapId,
   type TileType,
 } from '@lineage/shared';
 import { assets } from './AssetLoader.js';
@@ -29,21 +32,24 @@ const MAX_BAKED_CHUNKS = 36; // Strict client-side LRU cap for 20,000 x 20,000 s
 const MAX_CHUNKS_PER_FRAME = 1;
 const FRAME_BAKE_BUDGET_MS = 6;
 
-/**
- * On-Demand Streaming LRU Terrain Baker for the 20,000 × 20,000 continent.
- * - Zero global tile array allocation
- * - Time-budgeted bake queue (max 1 chunk / < 6ms per frame) -> ZERO main-thread frame freeze!
- * - Single reusable scratch canvas for feathered layers (zero per-layer GC pressure)
- * - Strict 36-chunk LRU memory cap with explicit canvas.width = 0; canvas.height = 0 GPU release
- * - 2px edge overflow bleed + modulo-wrapped CanvasPattern phase -> ZERO 1px seams
- */
 export class TerrainBaker {
+  private mapId: MapId = 'world';
   private bakedChunks = new Map<string, TerrainChunk>();
   private tileChunkCache = createChunkCache(36);
   private texturesReady = false;
   private bakeQueue = new Map<string, { cx: number; cy: number; distSq: number }>();
   private scratchLayer: HTMLCanvasElement | null = null;
   private scratchCtx: CanvasRenderingContext2D | null = null;
+
+  setMap(nextMapId: MapId): void {
+    if (this.mapId === nextMapId) return;
+    this.mapId = nextMapId;
+    this.clear();
+  }
+
+  getMapId(): MapId {
+    return this.mapId;
+  }
 
   isReady(): boolean {
     if (this.texturesReady) return true;
@@ -73,6 +79,9 @@ export class TerrainBaker {
   }
 
   private getTileFast(tx: number, ty: number): TileType {
+    if (this.mapId !== 'world') {
+      return getTileAtMap(this.mapId, tx, ty);
+    }
     if (tx < 0 || ty < 0 || tx >= MAP_WIDTH || ty >= MAP_HEIGHT) return 'mountain';
     const cx = Math.floor(tx / CHUNK_SIZE);
     const cy = Math.floor(ty / CHUNK_SIZE);
@@ -167,7 +176,13 @@ export class TerrainBaker {
     h: number,
     inSafeZone: boolean,
   ): void {
-    const baseImg = inSafeZone ? assets.getTerrain('stone_village') : assets.getTerrain('grass_moss');
+    const mapDef = MAPS[this.mapId];
+    const baseImg =
+      this.mapId !== 'world'
+        ? assets.getTerrain(mapDef.floorTheme === 'tower' ? 'tower_floor' : 'dungeon_floor') ?? assets.getTerrain('stone_village')
+        : inSafeZone
+          ? assets.getTerrain('stone_village')
+          : assets.getTerrain('grass_moss');
     if (!baseImg) return;
     const pat = ctx.createPattern(baseImg, 'repeat');
     if (!pat) return;
@@ -194,7 +209,6 @@ export class TerrainBaker {
     if (!pat) return;
     const tw = Math.max(1, img.naturalWidth || 256);
     const th = Math.max(1, img.naturalHeight || 256);
-    // Modulo-wrap offset so pattern coordinates remain small even at world y = 320,000 (prevents GPU float32 drift!)
     const offX = ((originX % tw) + tw) % tw;
     const offY = ((originY % th) + th) % th;
     ctx.save();
@@ -235,11 +249,23 @@ export class TerrainBaker {
     const stoneImg = assets.getTerrain('stone_village')!;
     const dirtImg = assets.getTerrain('dirt_road')!;
     const waterImg = assets.getTerrain('water_dark')!;
+    const dungeonImg = assets.getTerrain('dungeon_floor') ?? stoneImg;
+    const towerImg = assets.getTerrain('tower_floor') ?? stoneImg;
+    const castleImg = assets.getTerrain('castle_floor') ?? stoneImg;
 
-    // 1. Base global seamless mossy grass pattern (modulo phase-aligned)
-    this.fillWorldPattern(ctx, mossImg, originX, originY, fullW, fullH);
+    const mapDef = MAPS[this.mapId];
+    const mapW = mapDef?.width ?? MAP_WIDTH;
+    const mapH = mapDef?.height ?? MAP_HEIGHT;
 
-    // Compute exact tight world tile bounding box touching this chunk + feather margin
+    if (this.mapId !== 'world') {
+      // Dark stone wall void backdrop for Dungeon / Tower interiors
+      ctx.fillStyle = mapDef.floorTheme === 'tower' ? '#130e18' : '#0c1016';
+      ctx.fillRect(0, 0, fullW, fullH);
+    } else {
+      // 1. Base global seamless mossy grass pattern (modulo phase-aligned)
+      this.fillWorldPattern(ctx, mossImg, originX, originY, fullW, fullH);
+    }
+
     const margin = 128;
     const c1 = screenToWorld(originX - margin, originY - margin);
     const c2 = screenToWorld(originX + fullW + margin, originY - margin);
@@ -247,9 +273,9 @@ export class TerrainBaker {
     const c4 = screenToWorld(originX + fullW + margin, originY + fullH + margin);
 
     const minTx = Math.max(0, Math.floor(Math.min(c1.wx, c2.wx, c3.wx, c4.wx)) - 1);
-    const maxTx = Math.min(MAP_WIDTH - 1, Math.ceil(Math.max(c1.wx, c2.wx, c3.wx, c4.wx)) + 1);
+    const maxTx = Math.min(mapW - 1, Math.ceil(Math.max(c1.wx, c2.wx, c3.wx, c4.wx)) + 1);
     const minTy = Math.max(0, Math.floor(Math.min(c1.wy, c2.wy, c3.wy, c4.wy)) - 1);
-    const maxTy = Math.min(MAP_HEIGHT - 1, Math.ceil(Math.max(c1.wy, c2.wy, c3.wy, c4.wy)) + 1);
+    const maxTy = Math.min(mapH - 1, Math.ceil(Math.max(c1.wy, c2.wy, c3.wy, c4.wy)) + 1);
 
     const relevant: Array<{ tx: number; ty: number; tile: TileType; sx: number; sy: number }> = [];
     for (let ty = minTy; ty <= maxTy; ty++) {
@@ -317,6 +343,42 @@ export class TerrainBaker {
       ctx.drawImage(layer, 0, 0);
     };
 
+    if (this.mapId !== 'world') {
+      paintFeatheredLayer(
+        mapDef.floorTheme === 'tower' ? towerImg : dungeonImg,
+        (tile) => tile === 'dungeon_floor' || tile === 'tower_floor' || tile === 'ruin',
+        52,
+        28,
+        0.54,
+        1.0,
+        3,
+      );
+      const decalCracks = assets.getDecal('cracks');
+      if (decalCracks) {
+        for (const cell of relevant) {
+          if (cell.tile !== 'dungeon_floor' && cell.tile !== 'tower_floor') continue;
+          if (hash2i(cell.tx, cell.ty, 91) > 0.78) {
+            const lx = cell.sx - originX;
+            const ly = cell.sy - originY;
+            const w = decalCracks.spec.renderWidth;
+            ctx.save();
+            ctx.globalAlpha = 0.52;
+            ctx.drawImage(decalCracks.img, lx - w / 2, ly - w / 2, w, w);
+            ctx.restore();
+          }
+        }
+      }
+      return {
+        key: `${chunkIdxX},${chunkIdxY}`,
+        x: chunkX,
+        y: chunkY,
+        w: CHUNK_W,
+        h: CHUNK_H,
+        bleed: BLEED,
+        canvas,
+      };
+    }
+
     // 2. Dark forest floor & graveyard somber turf
     paintFeatheredLayer(
       wildImg,
@@ -373,7 +435,7 @@ export class TerrainBaker {
       'rgba(12, 13, 16, 0.62)',
     );
 
-    // 5. Talking Island Capital medieval flagstones
+    // 5. Talking Island Capital flagstones, Kent/Giran Castle courtyards, and Tower of Insolence Gate
     paintFeatheredLayer(
       stoneImg,
       (tile, tx, ty) => tile === 'stone_safe' || (tile === 'wall' && isInSafeZone(tx, ty)),
@@ -383,12 +445,30 @@ export class TerrainBaker {
       1.0,
       4,
     );
+    paintFeatheredLayer(
+      castleImg,
+      (tile) => tile === 'castle_floor',
+      50,
+      27,
+      0.52,
+      1.0,
+      3,
+    );
+    paintFeatheredLayer(
+      towerImg,
+      (tile) => tile === 'tower_floor',
+      50,
+      27,
+      0.50,
+      1.0,
+      4,
+    );
 
     // 6. Dark streams, swamp waters & deep sea
     paintFeatheredLayer(dirtImg, (tile) => tile === 'water', 62, 34, 0.32, 0.88, 9);
     paintFeatheredLayer(waterImg, (tile) => tile === 'water', 48, 26, 0.5, 1.0, 5);
 
-    // 7. Sturdy Stone Bridges crossing streams/rivers (drawn AFTER water so bridge spans cleanly over water!)
+    // 7. Sturdy Stone Bridges crossing streams/rivers
     paintFeatheredLayer(
       stoneImg,
       (tile) => tile === 'bridge',
@@ -417,7 +497,7 @@ export class TerrainBaker {
         ctx.globalAlpha = 0.74;
         ctx.drawImage(decalWeeds.img, lx - w / 2, ly - w / 2, w, w);
         ctx.restore();
-      } else if ((cell.tile === 'stone_safe' || cell.tile === 'bridge') && r > 0.8 && decalCracks) {
+      } else if ((cell.tile === 'stone_safe' || cell.tile === 'bridge' || cell.tile === 'castle_floor') && r > 0.8 && decalCracks) {
         const w = decalCracks.spec.renderWidth * (0.8 + hash2i(cell.tx, cell.ty, 61) * 0.4);
         ctx.save();
         ctx.globalAlpha = 0.62;

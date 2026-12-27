@@ -1,17 +1,27 @@
 import {
+  CASTLE_ZONES,
   getAlignmentColor,
-  getTileCached,
+  getPortalsForMap,
+  getTileAtMap,
   isInSafeZone,
   MAP_HEIGHT,
   MAP_WIDTH,
+  MAPS,
+  POLYMORPHS,
   SAFE_ZONE,
   WORLD_BORDER_MARGIN,
+  type CastleId,
+  type CastlePublicState,
   type ClassType,
   type CombatEvent,
   type GroundItemState,
+  type MapId,
+  type MapPortalDef,
   type MonsterKind,
   type MonsterState,
   type NpcDef,
+  type PetKind,
+  type PetState,
   type PlayerPrivateState,
   type PlayerPublicState,
 } from '@lineage/shared';
@@ -23,6 +33,8 @@ import { worldPropStreamer } from './WorldProps.js';
 
 export type ClickResult =
   | { type: 'npc'; npc: NpcDef }
+  | { type: 'portal'; portal: MapPortalDef }
+  | { type: 'siege_structure'; castleId: CastleId; target: 'gate' | 'tower' | 'crown' }
   | { type: 'monster'; monster: MonsterState }
   | { type: 'player'; player: PlayerPublicState }
   | { type: 'ground_item'; item: GroundItemState }
@@ -50,6 +62,24 @@ const MONSTER_SPRITE_KEY: Record<MonsterKind, string> = {
   orc: 'mob_orc',
   skeleton: 'mob_skeleton',
   death_knight: 'boss_death_knight',
+  skeleton_archer: 'mob_skeleton_archer',
+  orc_archer: 'mob_orc_archer',
+  skeleton_mage: 'mob_skeleton_mage',
+  armored_beetle: 'mob_armored_beetle',
+  ghoul: 'mob_ghoul',
+  lich_boss: 'boss_lich',
+  wyvern_boss: 'boss_wyvern',
+  wild_wolf: 'pet_wolf',
+  wild_doberman: 'pet_doberman',
+  wild_bear: 'pet_bear',
+};
+
+const PET_SPRITE_KEY: Record<PetKind, string> = {
+  wolf: 'pet_wolf',
+  doberman: 'pet_doberman',
+  bear: 'pet_bear',
+  summon_skeleton: 'mob_skeleton',
+  summon_fatty: 'mob_ghoul',
 };
 
 const HERO_BASE_HEIGHT = 84; // Baseline sprite height in logical world units
@@ -70,9 +100,13 @@ export class GameRenderer {
   private camY = 0;
   private camInitialized = false;
 
+  private mapId: MapId = 'world';
+  private worldTimePhase = 0.25; // 0..1 day/night phase
   private self: PlayerPrivateState | null = null;
   private players: PlayerPublicState[] = [];
   private monsters: MonsterState[] = [];
+  private pets: PetState[] = [];
+  private castles: CastlePublicState[] = [];
   private npcs: NpcDef[] = [];
   private groundItems: GroundItemState[] = [];
 
@@ -106,10 +140,6 @@ export class GameRenderer {
     this.zoom = Math.max(1.08, Math.min(1.85, this.viewH / (8.5 * HERO_BASE_HEIGHT)));
   }
 
-  /**
-   * Convert isometric world delta (dx, dy) to Flare 8-direction row index:
-   * 0=W, 1=NW, 2=N, 3=NE, 4=E, 5=SE, 6=S, 7=SW
-   */
   private worldDeltaToDir8(dx: number, dy: number): number {
     const dsx = dx - dy;
     const dsy = (dx + dy) * 0.5;
@@ -120,7 +150,7 @@ export class GameRenderer {
   private resolveEntityDir8(key: string, x: number, y: number, fallbackFacing: number): number {
     const prev = this.entityDirState.get(key);
     if (!prev) {
-      const dir = fallbackFacing >= 0 ? 5 : 7; // Default heroic SE (5) or SW (7)
+      const dir = fallbackFacing >= 0 ? 5 : 7;
       this.entityDirState.set(key, { x, y, dir });
       return dir;
     }
@@ -137,12 +167,25 @@ export class GameRenderer {
   }
 
   setState(params: {
+    mapId?: MapId;
+    worldTimePhase?: number;
     self?: PlayerPrivateState;
     players?: PlayerPublicState[];
     monsters?: MonsterState[];
+    pets?: PetState[];
+    castles?: CastlePublicState[];
     npcs?: NpcDef[];
     groundItems?: GroundItemState[];
   }): void {
+    const nextMap = params.mapId ?? params.self?.mapId;
+    if (nextMap && nextMap !== this.mapId) {
+      this.mapId = nextMap;
+      this.terrainBaker.setMap(nextMap);
+      this.camInitialized = false;
+    }
+    if (typeof params.worldTimePhase === 'number') {
+      this.worldTimePhase = params.worldTimePhase;
+    }
     if (params.self) this.self = params.self;
     if (params.players) {
       this.players = params.players;
@@ -156,6 +199,13 @@ export class GameRenderer {
         this.resolveEntityDir8(`mob:${m.id}`, m.x, m.y, m.facing);
       }
     }
+    if (params.pets) {
+      this.pets = params.pets;
+      for (const pt of params.pets) {
+        this.resolveEntityDir8(`pet:${pt.id}`, pt.x, pt.y, pt.facing);
+      }
+    }
+    if (params.castles) this.castles = params.castles;
     if (params.npcs) this.npcs = params.npcs;
     if (params.groundItems) this.groundItems = params.groundItems;
   }
@@ -166,7 +216,6 @@ export class GameRenderer {
       const k = evt.targetType === 'monster' ? `mob:${evt.targetId}` : `plr:${evt.targetId}`;
       this.entityHitUntil.set(k, Date.now() + 220);
     }
-    // Snap attacker facing toward target in 8 directions on combat swing/cast
     if (evt.attackerId && evt.fromX !== undefined && evt.fromY !== undefined) {
       const ak = evt.attackerType === 'monster' ? `mob:${evt.attackerId}` : `plr:${evt.attackerId}`;
       const dx = evt.x - evt.fromX;
@@ -200,9 +249,6 @@ export class GameRenderer {
     if (this.rafId) cancelAnimationFrame(this.rafId);
   }
 
-  /**
-   * Convert viewport pixel coordinates to world-screen coordinates accounting for close-up zoom.
-   */
   private viewportToWorldScreen(mx: number, my: number): { sx: number; sy: number } {
     return {
       sx: (mx - this.viewW / 2) / this.zoom + this.camX,
@@ -235,12 +281,18 @@ export class GameRenderer {
     if (res.type === 'npc') {
       this.hoveredKey = `npc:${res.npc.id}`;
       this.canvas.style.cursor = 'pointer';
+    } else if (res.type === 'portal') {
+      this.hoveredKey = `portal:${res.portal.id}`;
+      this.canvas.style.cursor = 'pointer';
+    } else if (res.type === 'siege_structure') {
+      this.hoveredKey = `siege:${res.castleId}:${res.target}`;
+      this.canvas.style.cursor = res.target === 'crown' ? 'pointer' : 'crosshair';
     } else if (res.type === 'monster') {
       this.hoveredKey = `mob:${res.monster.id}`;
       this.canvas.style.cursor = 'crosshair';
     } else if (res.type === 'player') {
       this.hoveredKey = `plr:${res.player.id}`;
-      this.canvas.style.cursor = this.self?.pvpEnabled ? 'crosshair' : 'pointer';
+      this.canvas.style.cursor = res.player.stallTitle ? 'pointer' : this.self?.pvpEnabled ? 'crosshair' : 'pointer';
     } else if (res.type === 'ground_item') {
       this.hoveredKey = `gi:${res.item.id}`;
       this.canvas.style.cursor = 'grab';
@@ -251,14 +303,13 @@ export class GameRenderer {
     return res;
   }
 
-  /**
-   * Strict camera bounds clamp inside the 20,000 x 20,000 playable interior so
-   * ZERO black void edges can ever appear at any viewport resolution.
-   */
   private clampCameraToWorld(targetSx: number, targetSy: number): { sx: number; sy: number } {
+    if (this.mapId !== 'world') {
+      // Dungeons & Towers are compact 64x64 stone chambers — center camera smoothly on player
+      return { sx: targetSx, sy: targetSy };
+    }
     const halfViewW = this.viewW / (2 * this.zoom);
     const halfViewH = this.viewH / (2 * this.zoom);
-    // Keep all 4 viewport corners strictly inside [0..MAP_WIDTH-1, 0..MAP_HEIGHT-1]
     const padTiles = Math.ceil(Math.max(halfViewW / 32, halfViewH / 16)) + 6;
     const minCoord = Math.min(WORLD_BORDER_MARGIN + padTiles, MAP_WIDTH / 2 - 10);
     const maxCoord = Math.max(MAP_WIDTH - WORLD_BORDER_MARGIN - padTiles, MAP_WIDTH / 2 + 10);
@@ -386,8 +437,8 @@ export class GameRenderer {
     const drawables: Array<{ depth: number; draw: () => void }> = [];
     const lightSources: Array<{ sx: number; sy: number; color: string; radius: number; alpha: number }> = [];
 
-    // 3a. Streaming Architectural & Biome Props (with Occlusion Fade)
-    const visibleProps = worldPropStreamer.getPropsInTileBounds(minTx, maxTx, minTy, maxTy);
+    // 3a. Streaming Architectural & Biome Props (World map only)
+    const visibleProps = this.mapId === 'world' ? worldPropStreamer.getPropsInTileBounds(minTx, maxTx, minTy, maxTy) : [];
     for (const wp of visibleProps) {
       const loaded = assets.getProp(wp.propKey);
       if (!loaded) continue;
@@ -407,7 +458,6 @@ export class GameRenderer {
 
       const depth = wp.x + wp.y;
 
-      // Dynamic firelight for braziers, campfires & blacksmith forge
       if (loaded.spec.light || wp.propKey === 'campfire') {
         const flicker = 0.86 + Math.sin(time * 0.0085 + wp.x * 2.1 + wp.y) * 0.14;
         const baseRadius = loaded.spec.light?.radius ?? 145;
@@ -462,6 +512,174 @@ export class GameRenderer {
       });
     }
 
+    // 3a-2. Map Portals / Dungeon & Tower Stairs (clickable!)
+    for (const portal of getPortalsForMap(this.mapId)) {
+      const pos = worldToScreen(portal.x, portal.y);
+      const sx = pos.sx;
+      const sy = pos.sy + TILE_HEIGHT / 2;
+      if (sx < minSX - 120 || sx > maxSX + 120 || sy < minSY - 120 || sy > maxSY + 120) continue;
+
+      const propKey = portal.direction === 'down' ? 'dungeon_stairs_down' : 'dungeon_stairs_up';
+      const loaded = assets.getProp(propKey);
+      const hovered = this.hoveredKey === `portal:${portal.id}`;
+      const depth = portal.x + portal.y;
+      const vx = toViewportX(sx);
+      const vy = toViewportY(sy);
+
+      this.hitboxes.push({
+        priority: 5,
+        minX: vx - 42 * z,
+        maxX: vx + 42 * z,
+        minY: vy - 110 * z,
+        maxY: vy + 20 * z,
+        depth,
+        result: { type: 'portal', portal },
+      });
+
+      const pulse = 0.85 + Math.sin(time * 0.005) * 0.15;
+      lightSources.push({
+        sx,
+        sy: sy - 42,
+        color: portal.direction === 'down' ? '#4ea8ff' : '#64dc98',
+        radius: 145 * pulse,
+        alpha: 0.42 * pulse,
+      });
+
+      drawables.push({
+        depth,
+        draw: () => {
+          this.drawGroundRing(
+            ctx,
+            sx,
+            sy + 2,
+            32,
+            portal.direction === 'down' ? 'rgba(92, 168, 255, 0.85)' : 'rgba(96, 224, 152, 0.85)',
+            time * 0.8,
+            true,
+          );
+          if (loaded) {
+            const dw = loaded.drawW;
+            const dh = loaded.drawH;
+            ctx.drawImage(loaded.img, sx - dw * loaded.spec.anchorX, sy - dh * loaded.spec.anchorY, dw, dh);
+          }
+          ctx.save();
+          ctx.font = 'bold 11px "Noto Serif TC", Georgia, serif';
+          ctx.textAlign = 'center';
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = 'rgba(0,0,0,0.95)';
+          const tag = `[傳送門] ${portal.name}`;
+          ctx.strokeText(tag, sx, sy - 118);
+          ctx.fillStyle = hovered ? '#fff7d6' : portal.direction === 'down' ? '#93c5fd' : '#86efac';
+          ctx.fillText(tag, sx, sy - 118);
+          ctx.restore();
+        },
+      });
+    }
+
+    // 3a-3. Castle Siege Structures (Kent & Giran Castles: Outer Gate, Guardian Tower, Crown Pedestal)
+    if (this.mapId === 'world') {
+      for (const castle of this.castles) {
+        const zone = CASTLE_ZONES[castle.id];
+        if (!zone) continue;
+
+        const structs: Array<{
+          target: 'gate' | 'tower' | 'crown';
+          propKey: string;
+          x: number;
+          y: number;
+          label: string;
+          hp: number;
+          maxHp: number;
+          show: boolean;
+        }> = [
+          {
+            target: 'gate',
+            propKey: 'castle_gate',
+            x: zone.gateX,
+            y: zone.gateY,
+            label: `${castle.name}外城門`,
+            hp: castle.gateHp,
+            maxHp: castle.gateMaxHp,
+            show: castle.gateHp > 0,
+          },
+          {
+            target: 'tower',
+            propKey: 'guardian_tower',
+            x: zone.towerX,
+            y: zone.towerY,
+            label: `${castle.name}守護塔`,
+            hp: castle.towerHp,
+            maxHp: castle.towerMaxHp,
+            show: castle.towerHp > 0,
+          },
+          {
+            target: 'crown',
+            propKey: 'crown_pedestal',
+            x: zone.crownX,
+            y: zone.crownY,
+            label: castle.crownUnlocked
+              ? `[王冠現身] 點擊奪取 ${castle.name}`
+              : `${castle.name}王座（${castle.ownerPledgeName ?? '無城主'}）`,
+            hp: 1,
+            maxHp: 1,
+            show: true,
+          },
+        ];
+
+        for (const st of structs) {
+          if (!st.show) continue;
+          const pos = worldToScreen(st.x, st.y);
+          const sx = pos.sx;
+          const sy = pos.sy + TILE_HEIGHT / 2;
+          if (sx < minSX - 160 || sx > maxSX + 160 || sy < minSY - 160 || sy > maxSY + 160) continue;
+
+          const loaded = assets.getProp(st.propKey);
+          const depth = st.x + st.y;
+          const vx = toViewportX(sx);
+          const vy = toViewportY(sy);
+
+          if (castle.siegeActive) {
+            this.hitboxes.push({
+              priority: 5,
+              minX: vx - 62 * z,
+              maxX: vx + 62 * z,
+              minY: vy - 135 * z,
+              maxY: vy + 24 * z,
+              depth,
+              result: { type: 'siege_structure', castleId: castle.id, target: st.target },
+            });
+          }
+
+          if (st.target === 'crown' && castle.crownUnlocked) {
+            lightSources.push({ sx, sy: sy - 46, color: '#ffd266', radius: 190, alpha: 0.56 });
+          } else if (st.target === 'tower' && castle.siegeActive) {
+            lightSources.push({ sx, sy: sy - 50, color: '#ff6238', radius: 160, alpha: 0.42 });
+          }
+
+          drawables.push({
+            depth,
+            draw: () => {
+              if (st.target === 'crown' && castle.crownUnlocked) {
+                this.drawGroundRing(ctx, sx, sy + 2, 38, 'rgba(250, 204, 21, 0.95)', time, true);
+              }
+              if (loaded) {
+                const dw = loaded.drawW;
+                const dh = loaded.drawH;
+                ctx.drawImage(loaded.img, sx - dw * loaded.spec.anchorX, sy - dh * loaded.spec.anchorY, dw, dh);
+              }
+              this.drawEntityPlate(ctx, sx, sy - 132, {
+                name: st.label,
+                nameColor: st.target === 'crown' ? '#fde047' : castle.siegeActive ? '#fca5a5' : '#d6c39c',
+                hpRatio: st.hp / Math.max(1, st.maxHp),
+                barWidth: st.target === 'crown' ? 0 : 88,
+                barColor: st.target === 'gate' ? '#d97706' : '#dc2626',
+              });
+            },
+          });
+        }
+      }
+    }
+
     // 3b. Ground Loot Drops
     for (const gi of this.groundItems) {
       const pos = worldToScreen(gi.x, gi.y);
@@ -494,7 +712,7 @@ export class GameRenderer {
       });
     }
 
-    // 3c. Village NPCs (Pandora, Gunther, Teleporter Hilde — true 8-direction Flare NPCs!)
+    // 3c. Village NPCs (true 8-direction Flare NPCs!)
     for (const npc of this.npcs) {
       const pos = worldToScreen(npc.x, npc.y);
       const sx = pos.sx;
@@ -507,8 +725,23 @@ export class GameRenderer {
           ? 'npc_pandora'
           : npc.role === 'teleporter'
             ? 'npc_hilde'
-            : 'npc_gunther';
-      const npcDir = npc.role === 'general_store' ? 5 : npc.role === 'teleporter' ? 6 : 7;
+            : npc.role === 'temple_nun'
+              ? 'npc_nun'
+              : npc.role === 'warehouse'
+                ? 'npc_dwarf'
+                : npc.role === 'pledge_steward'
+                  ? 'npc_pledge'
+                  : npc.role === 'market_broker'
+                    ? 'npc_market'
+                    : npc.role === 'elf_mentor'
+                      ? 'npc_elf_mentor'
+                      : 'npc_gunther';
+      const npcDir =
+        npc.role === 'general_store' || npc.role === 'market_broker'
+          ? 5
+          : npc.role === 'teleporter' || npc.role === 'temple_nun' || npc.role === 'pledge_steward'
+            ? 6
+            : 7;
       const sprite = assets.getSprite(spriteKey);
       const depth = npc.x + npc.y;
 
@@ -524,11 +757,20 @@ export class GameRenderer {
         result: { type: 'npc', npc },
       });
 
-      if (npc.role === 'general_store') {
+      if (npc.role === 'general_store' || npc.role === 'market_broker') {
         lightSources.push({ sx: sx - 10, sy: sy - 26, color: '#ffb84d', radius: 75, alpha: 0.26 });
       } else if (npc.role === 'teleporter') {
         const pulse = 0.85 + Math.sin(time * 0.005) * 0.15;
         lightSources.push({ sx, sy: sy - 24, color: '#6ea8fe', radius: 98 * pulse, alpha: 0.36 * pulse });
+      } else if (npc.role === 'temple_nun' || npc.role === 'elf_mentor') {
+        const pulse = 0.88 + Math.sin(time * 0.004) * 0.12;
+        lightSources.push({
+          sx,
+          sy: sy - 28,
+          color: npc.role === 'elf_mentor' ? '#6ee7b7' : '#f2d58a',
+          radius: 95 * pulse,
+          alpha: 0.32 * pulse,
+        });
       }
 
       drawables.push({
@@ -536,6 +778,16 @@ export class GameRenderer {
         draw: () => {
           if (npc.role === 'teleporter') {
             this.drawGroundRing(ctx, sx, sy + 2, 24, 'rgba(116, 174, 242, 0.72)', time * 0.7, true);
+          } else if (npc.role === 'temple_nun' || npc.role === 'elf_mentor') {
+            this.drawGroundRing(
+              ctx,
+              sx,
+              sy + 2,
+              23,
+              npc.role === 'elf_mentor' ? 'rgba(92, 214, 158, 0.65)' : 'rgba(240, 206, 114, 0.65)',
+              time * 0.5,
+              true,
+            );
           } else if (hovered) {
             this.drawGroundRing(ctx, sx, sy + 2, 23, 'rgba(218, 178, 86, 0.85)', time, true);
           }
@@ -551,14 +803,22 @@ export class GameRenderer {
           ctx.strokeStyle = 'rgba(0,0,0,0.92)';
           const tag = `[${npc.title}] ${npc.name}`;
           ctx.strokeText(tag, sx, sy - 80);
-          ctx.fillStyle = hovered ? '#fff3c4' : npc.role === 'teleporter' ? '#93c5fd' : '#e2be68';
+          ctx.fillStyle = hovered
+            ? '#fff3c4'
+            : npc.role === 'teleporter'
+              ? '#93c5fd'
+              : npc.role === 'elf_mentor'
+                ? '#86efac'
+                : npc.role === 'temple_nun'
+                  ? '#f4d88c'
+                  : '#e2be68';
           ctx.fillText(tag, sx, sy - 80);
           ctx.restore();
         },
       });
     }
 
-    // 3d. Monsters & Death Knight Boss (8-direction 12-frame pre-rendered Flare creatures)
+    // 3d. Monsters & Dungeon/World Bosses (8-direction 12-frame pre-rendered Flare creatures)
     for (const mob of this.monsters) {
       if (mob.isDead) continue;
       const pos = worldToScreen(mob.x, mob.y);
@@ -570,7 +830,7 @@ export class GameRenderer {
       const hovered = this.hoveredKey === key;
       const locked = this.lockedTargetKey === key;
       const isBoss = mob.isBoss;
-      const sprite = assets.getSprite(MONSTER_SPRITE_KEY[mob.kind]);
+      const sprite = assets.getSprite(MONSTER_SPRITE_KEY[mob.kind] ?? 'mob_skeleton');
       const depth = mob.x + mob.y;
       const hitUntil = this.entityHitUntil.get(key) ?? 0;
       const isHit = hitUntil > now;
@@ -593,7 +853,7 @@ export class GameRenderer {
         lightSources.push({
           sx,
           sy: sy - 46,
-          color: '#e0341c',
+          color: mob.kind === 'lich_boss' ? '#a855f7' : '#e0341c',
           radius: 190 * pulse,
           alpha: 0.48 * pulse,
         });
@@ -649,7 +909,40 @@ export class GameRenderer {
       });
     }
 
-    // 3e. Players (8-direction 12-frame Flare heroes — ZERO yellow oval ring, pure Contact Shadow!)
+    // 3d-2. Tamed Pets & Wizard Summons
+    for (const pet of this.pets) {
+      if (pet.isDead) continue;
+      const pos = worldToScreen(pet.x, pet.y);
+      const sx = pos.sx;
+      const sy = pos.sy + TILE_HEIGHT / 2;
+      if (sx < minSX - 95 || sx > maxSX + 95 || sy < minSY - 95 || sy > maxSY + 95) continue;
+
+      const sprite = assets.getSprite(PET_SPRITE_KEY[pet.kind] ?? 'pet_wolf');
+      const dir8 = this.entityDirState.get(`pet:${pet.id}`)?.dir ?? 5;
+      const depth = pet.x + pet.y + 0.02;
+
+      drawables.push({
+        depth,
+        draw: () => {
+          this.drawContactShadow(ctx, sx, sy + 2, 18, 8, 0.55);
+          if (sprite) {
+            const frame = pet.isAttacking
+              ? this.pickAnimFrame(sprite.frames.attack, time, 95)
+              : this.pickAnimFrame(sprite.frames.walk, time, 180);
+            this.drawSpriteFrame(ctx, sprite, frame, dir8, sx, sy, 1, 1);
+          }
+          this.drawEntityPlate(ctx, sx, sy - 68, {
+            name: `${pet.isSummon ? '[召喚]' : '[寵物]'} ${pet.name} Lv.${pet.level}`,
+            nameColor: pet.isSummon ? '#c4b5fd' : '#93c5fd',
+            hpRatio: pet.hp / Math.max(1, pet.maxHp),
+            barWidth: 38,
+            barColor: '#2563eb',
+          });
+        },
+      });
+    }
+
+    // 3e. Players (8-direction 12-frame Flare heroes, Polymorphs, Stalls & Auras!)
     for (const plr of this.players) {
       const pos = worldToScreen(plr.x, plr.y);
       const sx = pos.sx;
@@ -660,7 +953,9 @@ export class GameRenderer {
       const key = `plr:${plr.id}`;
       const hovered = this.hoveredKey === key;
       const locked = this.lockedTargetKey === key;
-      const sprite = assets.getSprite(CLASS_SPRITE_KEY[plr.classType]);
+      const activePoly =
+        plr.buffs.polyId && (plr.buffs.polyUntil ?? 0) > now ? POLYMORPHS[plr.buffs.polyId] : null;
+      const sprite = assets.getSprite(activePoly ? activePoly.spriteKey : CLASS_SPRITE_KEY[plr.classType]);
       const depth = plr.x + plr.y + 0.05;
       const hitUntil = this.entityHitUntil.get(key) ?? 0;
       const isHit = hitUntil > now;
@@ -670,10 +965,10 @@ export class GameRenderer {
         const vx = toViewportX(sx);
         const vy = toViewportY(sy);
         this.hitboxes.push({
-          priority: 3,
-          minX: vx - 28 * z,
-          maxX: vx + 28 * z,
-          minY: vy - 84 * z,
+          priority: plr.stallTitle ? 5 : 3,
+          minX: vx - 34 * z,
+          maxX: vx + 34 * z,
+          minY: vy - (plr.stallTitle ? 116 : 84) * z,
           maxY: vy + 16 * z,
           depth,
           result: { type: 'player', player: plr },
@@ -689,6 +984,16 @@ export class GameRenderer {
           alpha: 0.25,
         });
       }
+      if ((plr.buffs.lanternUntil ?? 0) > now || (plr.buffs.daylightUntil ?? 0) > now) {
+        const isDaylight = (plr.buffs.daylightUntil ?? 0) > now;
+        lightSources.push({
+          sx,
+          sy: sy - 28,
+          color: isDaylight ? '#fff0b3' : '#ffaa44',
+          radius: isDaylight ? 260 : 195,
+          alpha: isDaylight ? 0.34 : 0.28,
+        });
+      }
 
       drawables.push({
         depth,
@@ -699,25 +1004,42 @@ export class GameRenderer {
             this.drawGroundRing(ctx, sx, sy + 3, 24, 'rgba(214, 38, 32, 0.9)', time, true);
           }
 
-          if (plr.buffs.hasteUntil > now || plr.buffs.atkUpUntil > now) {
+          if (
+            plr.buffs.hasteUntil > now ||
+            (plr.buffs.braveUntil ?? 0) > now ||
+            (plr.buffs.wisdomUntil ?? 0) > now ||
+            plr.buffs.atkUpUntil > now
+          ) {
             ctx.save();
             ctx.translate(sx, sy + 3);
             ctx.scale(1, 0.45);
-            const auraColor = plr.buffs.atkUpUntil > now ? 'rgba(218, 172, 68, 0.22)' : 'rgba(78, 176, 126, 0.22)';
-            const ag = ctx.createRadialGradient(0, 0, 2, 0, 0, 26);
+            const auraColor =
+              (plr.buffs.braveUntil ?? 0) > now
+                ? 'rgba(242, 158, 48, 0.28)'
+                : (plr.buffs.wisdomUntil ?? 0) > now
+                  ? 'rgba(92, 164, 248, 0.28)'
+                  : plr.buffs.atkUpUntil > now
+                    ? 'rgba(218, 172, 68, 0.22)'
+                    : 'rgba(78, 176, 126, 0.22)';
+            const ag = ctx.createRadialGradient(0, 0, 2, 0, 0, 28);
             ag.addColorStop(0, auraColor);
             ag.addColorStop(1, 'rgba(0, 0, 0, 0)');
             ctx.fillStyle = ag;
             ctx.beginPath();
-            ctx.arc(0, 0, 26, 0, Math.PI * 2);
+            ctx.arc(0, 0, 28, 0, Math.PI * 2);
             ctx.fill();
             ctx.restore();
           }
-          if (plr.buffs.defUpUntil > now) {
-            ctx.strokeStyle = 'rgba(104, 164, 224, 0.32)';
-            ctx.lineWidth = 1.4;
+          if (plr.buffs.defUpUntil > now || (plr.buffs.holyBarrierUntil ?? 0) > now || (plr.buffs.counterBarrierUntil ?? 0) > now) {
+            ctx.strokeStyle =
+              (plr.buffs.holyBarrierUntil ?? 0) > now
+                ? 'rgba(246, 214, 112, 0.62)'
+                : (plr.buffs.counterBarrierUntil ?? 0) > now
+                  ? 'rgba(234, 132, 64, 0.56)'
+                  : 'rgba(104, 164, 224, 0.34)';
+            ctx.lineWidth = (plr.buffs.holyBarrierUntil ?? 0) > now ? 2.1 : 1.4;
             ctx.beginPath();
-            ctx.arc(sx, sy - 34, 28, 0, Math.PI * 2);
+            ctx.arc(sx, sy - 34, 30, 0, Math.PI * 2);
             ctx.stroke();
           }
 
@@ -741,14 +1063,37 @@ export class GameRenderer {
             this.drawSpriteFrame(ctx, sprite, frame, dir8, sx + shakeX, sy, plr.facing, 1);
           }
 
-          if (plr.buffs.stunUntil > now) {
+          if (plr.buffs.stunUntil > now || (plr.buffs.paralyzeUntil ?? 0) > now) {
             this.drawStunStars(ctx, sx, sy - 80, time);
           }
 
-          const nameColor = getAlignmentColor(plr.alignment, plr.buffs.purpleUntil, now);
+          // Safe-zone Personal Stall Bronze Signboard
+          if (plr.stallTitle) {
+            ctx.save();
+            ctx.font = 'bold 11px "Noto Serif TC", Georgia, serif';
+            const signText = `【商舖】${plr.stallTitle}`;
+            const tw = Math.max(88, ctx.measureText(signText).width + 18);
+            const bx = sx - tw / 2;
+            const by = sy - 118;
+            ctx.fillStyle = 'rgba(26, 20, 14, 0.94)';
+            ctx.strokeStyle = '#c89e4c';
+            ctx.lineWidth = 1.6;
+            ctx.fillRect(bx, by, tw, 22);
+            ctx.strokeRect(bx, by, tw, 22);
+            ctx.textAlign = 'center';
+            ctx.fillStyle = '#f8e3a0';
+            ctx.fillText(signText, sx, by + 15);
+            ctx.restore();
+          }
+
+          const nameColor =
+            (plr.buffs.poisonUntil ?? 0) > now
+              ? '#4ade80'
+              : getAlignmentColor(plr.alignment, plr.buffs.purpleUntil, now);
           const enchBadge = plr.weaponEnchant >= 7 ? ` [+${plr.weaponEnchant}]` : '';
+          const pledgeTag = plr.pledgeName ? `〔${plr.pledgeEmblem ?? '盟'}・${plr.pledgeName}〕` : '';
           this.drawEntityPlate(ctx, sx, sy - 86, {
-            name: `${plr.name}${enchBadge}`,
+            name: `${pledgeTag}${plr.name}${enchBadge}`,
             nameColor,
             hpRatio: plr.hp / Math.max(1, plr.maxHp),
             barWidth: 46,
@@ -765,7 +1110,7 @@ export class GameRenderer {
       d.draw();
     }
 
-    // 4. Realistic Dark-Fantasy VFX & Floating Numbers (in zoomed world-screen space)
+    // 4. Realistic Dark-Fantasy VFX & Floating Numbers
     for (const sl of this.vfx.getDynamicLights(now)) {
       const sp = worldToScreen(sl.x, sl.y);
       lightSources.push({
@@ -801,6 +1146,30 @@ export class GameRenderer {
     // Exit zoomed camera transform
     ctx.restore();
 
+    // 5b. Day/Night Cycle & Dungeon Ambient Darkness Layer (brightened by Lantern / Daylight spell!)
+    const hasLight = Boolean(
+      this.self && ((this.self.buffs.lanternUntil ?? 0) > now || (this.self.buffs.daylightUntil ?? 0) > now),
+    );
+    const nightWave = Math.max(0, -Math.sin(this.worldTimePhase * Math.PI * 2)); // 0 in daytime, 0..1 at night
+    const baseDarkness = this.mapId !== 'world' ? 0.34 : nightWave * 0.36;
+    if (baseDarkness > 0.02) {
+      const selfViewX = toViewportX(selfSx);
+      const selfViewY = toViewportY(selfSy - 26);
+      const clearR = hasLight ? Math.min(this.viewW, this.viewH) * 0.46 : Math.min(this.viewW, this.viewH) * 0.20;
+      const darkGrad = ctx.createRadialGradient(
+        selfViewX,
+        selfViewY,
+        clearR * 0.25,
+        selfViewX,
+        selfViewY,
+        clearR * 1.45,
+      );
+      darkGrad.addColorStop(0, `rgba(8, 12, 24, ${hasLight ? 0 : baseDarkness * 0.38})`);
+      darkGrad.addColorStop(1, `rgba(6, 10, 22, ${baseDarkness})`);
+      ctx.fillStyle = darkGrad;
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+    }
+
     // 6. Subtle Grimdark Screen Vignette (in viewport space)
     const vig = ctx.createRadialGradient(
       this.viewW / 2,
@@ -815,7 +1184,7 @@ export class GameRenderer {
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, this.viewW, this.viewH);
 
-    // 7. Local Streaming Radar Minimap (100 x 100 tiles centered on player)
+    // 7. Local Streaming Radar Minimap
     this.renderMinimap(time, focusX, focusY);
   }
 
@@ -996,13 +1365,15 @@ export class GameRenderer {
   ): void {
     const bw = opts.barWidth;
     ctx.save();
-    ctx.fillStyle = 'rgba(10, 8, 7, 0.88)';
-    ctx.fillRect(sx - bw / 2 - 1, topY, bw + 2, 6);
-    ctx.strokeStyle = 'rgba(120, 96, 56, 0.72)';
-    ctx.lineWidth = 0.8;
-    ctx.strokeRect(sx - bw / 2 - 1, topY, bw + 2, 6);
-    ctx.fillStyle = opts.barColor;
-    ctx.fillRect(sx - bw / 2, topY + 1, Math.max(0, Math.min(1, opts.hpRatio)) * bw, 4);
+    if (bw > 0) {
+      ctx.fillStyle = 'rgba(10, 8, 7, 0.88)';
+      ctx.fillRect(sx - bw / 2 - 1, topY, bw + 2, 6);
+      ctx.strokeStyle = 'rgba(120, 96, 56, 0.72)';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(sx - bw / 2 - 1, topY, bw + 2, 6);
+      ctx.fillStyle = opts.barColor;
+      ctx.fillRect(sx - bw / 2, topY + 1, Math.max(0, Math.min(1, opts.hpRatio)) * bw, 4);
+    }
 
     ctx.font = 'bold 10.5px "Noto Serif TC", Georgia, serif';
     ctx.textAlign = 'center';
@@ -1022,19 +1393,15 @@ export class GameRenderer {
     return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
   }
 
-  /**
-   * Renders a crisp 100×100 tile local radar centered on the player so navigation in the
-   * 20,000 × 20,000 world is always sharp and informative.
-   */
   private renderMinimap(time: number, focusX: number, focusY: number): void {
     const mctx = this.minimapCtx;
     const mw = this.minimapCanvas.width;
     const mh = this.minimapCanvas.height;
-    const radarSpan = 96; // 96x96 tile radar window
+    const radarSpan = this.mapId === 'world' ? 96 : 64;
     const halfSpan = radarSpan / 2;
-    const startX = Math.floor(focusX - halfSpan);
-    const startY = Math.floor(focusY - halfSpan);
-    const step = 2; // sample every 2 tiles -> 48x48 pixels, ultra fast (<0.3ms)
+    const startX = this.mapId === 'world' ? Math.floor(focusX - halfSpan) : 0;
+    const startY = this.mapId === 'world' ? Math.floor(focusY - halfSpan) : 0;
+    const step = this.mapId === 'world' ? 2 : 1;
     const cellW = (mw / radarSpan) * step;
     const cellH = (mh / radarSpan) * step;
 
@@ -1045,13 +1412,16 @@ export class GameRenderer {
       const ty = startY + dy;
       for (let dx = 0; dx < radarSpan; dx += step) {
         const tx = startX + dx;
-        const t = getTileCached(tx, ty);
+        const t = getTileAtMap(this.mapId, tx, ty);
         let col = '#1d281a';
         if (t === 'stone_safe') col = '#4a4339';
+        else if (t === 'dungeon_floor') col = '#2a3342';
+        else if (t === 'tower_floor') col = '#3c2e48';
+        else if (t === 'castle_floor') col = '#5a4b3c';
         else if (t === 'bridge') col = '#87765c';
         else if (t === 'dirt') col = '#4a3a28';
         else if (t === 'water') col = '#152b3b';
-        else if (t === 'wall') col = '#7a684a';
+        else if (t === 'wall') col = this.mapId === 'world' ? '#7a684a' : '#12151c';
         else if (t === 'mountain') col = '#2a2a2e';
         else if (t === 'tree') col = '#142112';
         else if (t === 'ruin') col = '#665b52';
@@ -1068,8 +1438,8 @@ export class GameRenderer {
       my: ((wy - startY) / radarSpan) * mh,
     });
 
-    // Safe Zone border highlight if in radar range
     if (
+      this.mapId === 'world' &&
       SAFE_ZONE.maxX >= startX &&
       SAFE_ZONE.minX <= startX + radarSpan &&
       SAFE_ZONE.maxY >= startY &&
@@ -1080,6 +1450,15 @@ export class GameRenderer {
       mctx.strokeStyle = 'rgba(204, 166, 92, 0.8)';
       mctx.lineWidth = 1;
       mctx.strokeRect(tl.mx, tl.my, br.mx - tl.mx, br.my - tl.my);
+    }
+
+    for (const portal of getPortalsForMap(this.mapId)) {
+      const p = toMini(portal.x, portal.y);
+      if (p.mx < 0 || p.mx > mw || p.my < 0 || p.my > mh) continue;
+      mctx.fillStyle = portal.direction === 'down' ? '#38bdf8' : '#4ade80';
+      mctx.beginPath();
+      mctx.arc(p.mx, p.my, 3, 0, Math.PI * 2);
+      mctx.fill();
     }
 
     // NPCs

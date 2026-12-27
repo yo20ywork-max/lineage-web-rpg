@@ -124,7 +124,11 @@ attachAdminSocket(
 );
 
 async function boot(): Promise<void> {
-  await world.init();
+  try {
+    await world.init();
+  } catch (err) {
+    console.warn('[SERVER] world.init() degraded (Firestore unavailable); starting with defaults/local cache:', err);
+  }
   world.start();
   httpServer.listen(PORT, HOST, () => {
     console.log(`[SERVER] Lineage Web RPG running on http://localhost:${PORT}`);

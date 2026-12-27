@@ -11,6 +11,7 @@ export interface ShopModalCallbacks {
   onBuy: (npcId: string, itemTemplateId: string, quantity: number) => void;
   onSell: (npcId: string, inventoryItemId: string, quantity: number) => void;
   onTeleport: (destinationId: string) => void;
+  onRedeemExp?: (npcId: string) => void;
 }
 
 export class ShopModal {
@@ -53,6 +54,10 @@ export class ShopModal {
 
     if (npc.role === 'teleporter') {
       this.renderTeleporter(npc);
+      return;
+    }
+    if (npc.role === 'temple_nun') {
+      this.renderTempleNun(npc);
       return;
     }
 
@@ -212,6 +217,51 @@ export class ShopModal {
           this.close();
         }
       });
+    });
+  }
+
+  private renderTempleNun(npc: NpcDef): void {
+    const self = this.self!;
+    const debt = Math.max(0, Math.round(self.expDebt ?? 0));
+    const cost = debt > 0 ? Math.max(200, Math.round(debt * 1.5)) : 0;
+    const canRedeem = debt > 0 && self.gold >= cost;
+
+    this.overlay.innerHTML = `
+      <div class="medieval-panel modal-box" style="max-width:520px;">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <h3>[${npc.title}] ${npc.name}</h3>
+            <span class="modal-subtitle">殷海薩神殿祈禱室・死亡遺失經驗贖回</span>
+          </div>
+          <div class="modal-header-right">
+            <span class="gold-readout">金幣 ${self.gold.toLocaleString()}</span>
+            <button class="medieval-btn" id="shop-close-btn">關閉</button>
+          </div>
+        </div>
+        <div class="modal-body">
+          <div class="npc-greeting-box">「${npc.greeting}」</div>
+          <div class="nun-redeem-card">
+            <div class="nun-stat-row">
+              <span>目前待贖回遺失經驗值</span>
+              <strong style="color:${debt > 0 ? '#f0cf72' : '#8d7f68'};">${debt.toLocaleString()} EXP</strong>
+            </div>
+            <div class="nun-stat-row">
+              <span>殷海薩祈禱奉獻金幣</span>
+              <strong style="color:#e0b85c;">${cost.toLocaleString()} 金幣</strong>
+            </div>
+            <div style="margin-top:16px;display:flex;justify-content:flex-end;">
+              <button class="medieval-btn primary" id="nun-redeem-btn" ${canRedeem ? '' : 'disabled'}>
+                ${debt <= 0 ? '無遺失經驗需贖回' : canRedeem ? '奉獻金幣贖回經驗' : '金幣不足'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.overlay.querySelector('#shop-close-btn')?.addEventListener('click', () => this.close());
+    this.overlay.querySelector('#nun-redeem-btn')?.addEventListener('click', () => {
+      this.callbacks.onRedeemExp?.(npc.id);
     });
   }
 }

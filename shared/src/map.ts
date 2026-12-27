@@ -1,4 +1,5 @@
-import type { MonsterKind, NpcDef, TeleportDestination } from './types.js';
+import type { MapId, MonsterKind, NpcDef, TeleportDestination } from './types.js';
+import { CASTLE_ZONES, MAPS } from './maps.js';
 
 export const MAP_WIDTH = 20000;
 export const MAP_HEIGHT = 20000;
@@ -29,7 +30,10 @@ export type TileType =
   | 'tree'
   | 'ruin'
   | 'scorched'
-  | 'graveyard';
+  | 'graveyard'
+  | 'dungeon_floor'
+  | 'tower_floor'
+  | 'castle_floor';
 
 export const TILE_TYPE_LIST: readonly TileType[] = [
   'grass',
@@ -44,6 +48,9 @@ export const TILE_TYPE_LIST: readonly TileType[] = [
   'ruin',
   'scorched',
   'graveyard',
+  'dungeon_floor',
+  'tower_floor',
+  'castle_floor',
 ] as const;
 
 const TILE_TO_ID: Record<TileType, number> = {
@@ -59,6 +66,9 @@ const TILE_TO_ID: Record<TileType, number> = {
   ruin: 9,
   scorched: 10,
   graveyard: 11,
+  dungeon_floor: 12,
+  tower_floor: 13,
+  castle_floor: 14,
 };
 
 export type BiomeType =
@@ -133,6 +143,36 @@ export const WORLD_LANDMARKS: WorldLandmark[] = [
     biome: 'abyssal_scorched',
     markerColor: '#d9483b',
   },
+  {
+    id: 'tower_of_insolence',
+    name: '傲慢之塔傳送門',
+    subtitle: '1F～5F 禁瞬移高階秘境・炎龍聖域',
+    x: 10178,
+    y: 9912,
+    radius: 18,
+    biome: 'orc_wasteland',
+    markerColor: '#a878e6',
+  },
+  {
+    id: 'kent_castle',
+    name: '肯特城（攻城戰區）',
+    subtitle: '血盟爭霸古堡・城門／守護塔／王冠台',
+    x: 9780,
+    y: 9860,
+    radius: 26,
+    biome: 'gludin_forest',
+    markerColor: '#e2a84b',
+  },
+  {
+    id: 'giran_castle',
+    name: '奇岩城（攻城戰區）',
+    subtitle: '亞丁商業主城・稅收國庫攻防戰場',
+    x: 10300,
+    y: 9860,
+    radius: 26,
+    biome: 'orc_wasteland',
+    markerColor: '#e06b4b',
+  },
 ];
 
 export const TELEPORT_DESTINATIONS: TeleportDestination[] = [
@@ -151,7 +191,7 @@ export const TELEPORT_DESTINATIONS: TeleportDestination[] = [
     id: 'tp_gludin_bridge',
     name: '古魯丁溪流石橋',
     region: '古魯丁森林',
-    description: '跨越古魯丁溪流的古石橋，適合新手獵殺史萊姆。',
+    description: '跨越古魯丁溪流的古石橋，適合新手獵殺史萊姆與馴服野狼。',
     x: 10052,
     y: 10000,
     cost: 50,
@@ -162,7 +202,7 @@ export const TELEPORT_DESTINATIONS: TeleportDestination[] = [
     id: 'tp_orc_fortress',
     name: '妖魔部落要塞外圍',
     region: '妖魔荒原',
-    description: '妖魔戰士盤據的尖刺木柵要塞，盛產金幣與防具。',
+    description: '妖魔戰士與妖魔弓手盤據的尖刺木柵要塞，會呼救圍攻。',
     x: 10114,
     y: 9940,
     cost: 120,
@@ -171,13 +211,46 @@ export const TELEPORT_DESTINATIONS: TeleportDestination[] = [
   },
   {
     id: 'tp_graveyard',
-    name: '荒廢墓園與地監石門',
-    region: '詛咒墓地',
-    description: '亡靈徘徊的荒廢墓園，有機會掉落高階武防強化卷。',
-    x: 9930,
-    y: 10120,
+    name: '荒廢墓園與古魯丁地監入口',
+    region: '詛咒墓地・地監 1~3F',
+    description: '亡靈徘徊的荒廢墓園，北方石門可進入古魯丁地監 1～3 樓。',
+    x: 9900,
+    y: 10108,
     cost: 200,
-    recommendedLevel: 'Lv.8 ~ 14',
+    recommendedLevel: 'Lv.8 ~ 24',
+    isLandmark: true,
+  },
+  {
+    id: 'tp_tower_insolence',
+    name: '傲慢之塔傳送門外緣',
+    region: '傲慢之塔 1~5F',
+    description: '通往高階 5 層傲慢之塔的秘境之門，5 樓盤據傲慢赤炎飛龍。',
+    x: 10178,
+    y: 9919,
+    cost: 320,
+    recommendedLevel: 'Lv.24 ~ 45',
+    isLandmark: true,
+  },
+  {
+    id: 'tp_kent_castle',
+    name: '肯特城南門集結地',
+    region: '肯特城・血盟攻城戰區',
+    description: '肯特城外圍攻城集結點，攻城期間宣戰血盟可進攻城門與守護塔。',
+    x: 9780,
+    y: 9896,
+    cost: 250,
+    recommendedLevel: '攻城戰區',
+    isLandmark: true,
+  },
+  {
+    id: 'tp_giran_castle',
+    name: '奇岩城南門集結地',
+    region: '奇岩城・血盟攻城戰區',
+    description: '奇岩城外圍攻城集結點，佔領城堡可享有全服商店稅收分成。',
+    x: 10300,
+    y: 9896,
+    cost: 250,
+    recommendedLevel: '攻城戰區',
     isLandmark: true,
   },
   {
@@ -231,8 +304,24 @@ export const WORLD_NPCS: NpcDef[] = [
     role: 'general_store',
     x: 9992,
     y: 9994,
-    greeting: '歡迎來到說話之島主城！遠征古魯丁大陸前，務必備妥紅水、綠水與回城卷軸。',
-    shopItemIds: ['pot_red', 'pot_orange', 'pot_green', 'scr_return'],
+    greeting: '歡迎來到說話之島主城！遠征與地監探索前別忘了備妥紅水、解毒藥水、亞丁油燈、馴獸哨子與各類卷軸。',
+    shopItemIds: [
+      'pot_red',
+      'pot_orange',
+      'pot_green',
+      'pot_brave',
+      'pot_elf_wafer',
+      'pot_wisdom',
+      'item_antidote',
+      'item_lantern',
+      'item_pet_whistle',
+      'item_pet_food',
+      'item_whetstone',
+      'scr_return',
+      'scr_teleport',
+      'scr_teleport_blessed',
+      'scr_poly',
+    ],
   },
   {
     id: 'npc_gunther',
@@ -241,7 +330,7 @@ export const WORLD_NPCS: NpcDef[] = [
     role: 'weapon_store',
     x: 10008,
     y: 9994,
-    greeting: '鐵匠鋪剛淬火一批好刃與板甲，若要深入荒野遠征，別忘了備齊武防強化卷。',
+    greeting: '鐵匠鋪剛淬火一批好刃與飾品，若要深入荒野遠征，別忘了備齊武防強化卷與磨刀石。',
     shopItemIds: [
       'wpn_royal_sword',
       'wpn_knight_longsword',
@@ -255,8 +344,21 @@ export const WORLD_NPCS: NpcDef[] = [
       'arm_mage_robe',
       'helm_iron',
       'shd_tower',
+      'clk_magic',
+      'glv_power',
+      'bts_steel',
+      'sht_tshirt',
+      'blt_ogre',
+      'nck_str',
+      'rng_fire',
+      'rng_water',
+      'ear_ruby',
+      'ear_sapphire',
+      'item_whetstone',
       'scr_weapon',
       'scr_armor',
+      'scr_weapon_cursed',
+      'scr_armor_cursed',
     ],
   },
   {
@@ -266,7 +368,57 @@ export const WORLD_NPCS: NpcDef[] = [
     role: 'teleporter',
     x: 10000,
     y: 9993,
-    greeting: '亞丁大陸綿延兩萬里，只需些許金幣，我便能為您開啟通往各地標與遠方荒野的空間之門。',
+    greeting: '亞丁大陸綿延兩萬里，只需些許金幣，我便能為您開啟通往各地標、地監入口與攻城戰區的空間之門。',
+    shopItemIds: [],
+  },
+  {
+    id: 'npc_nun',
+    name: '艾琳',
+    title: '神殿修女',
+    role: 'temple_nun',
+    x: 9995,
+    y: 10007,
+    greeting: '願殷海薩的光芒庇佑你。若在荒野不幸隕落，可在此奉獻少量金幣贖回近期遺失的經驗值。',
+    shopItemIds: [],
+  },
+  {
+    id: 'npc_dwarf',
+    name: '多林',
+    title: '矮人倉庫管理員',
+    role: 'warehouse',
+    x: 10007,
+    y: 10007,
+    greeting: '歡迎來到矮人金庫！此處存放的金幣與寶物皆由同帳號所有分身共用，領取時僅收微薄保管費。',
+    shopItemIds: [],
+  },
+  {
+    id: 'npc_pledge',
+    name: '亞丁盟官',
+    title: '血盟事務官',
+    role: 'pledge_steward',
+    x: 9992,
+    y: 10002,
+    greeting: '唯有具備王族血脈者方能高舉盟旗、號召同袍建立血盟！盟倉共用、血盟宣戰與城堡稅務皆可在此辦理。',
+    shopItemIds: [],
+  },
+  {
+    id: 'npc_market',
+    name: '巴爾斯',
+    title: '交易所仲介',
+    role: 'market_broker',
+    x: 9992,
+    y: 10008,
+    greeting: '亞丁自由交易所匯聚全服神兵與秘典！您可上架拍賣或搜尋競購（成交收取 5% 系統手續費，款項自動入帳信箱）。',
+    shopItemIds: [],
+  },
+  {
+    id: 'npc_elf_mentor',
+    name: '艾莉絲',
+    title: '精靈屬性導師',
+    role: 'elf_mentor',
+    x: 10008,
+    y: 10002,
+    greeting: '風、水、火、地四大元素流轉於妖精血脈之中。達 Lv.5 之妖精可於此擇定屬性專精，喚醒精靈水晶之力。',
     shopItemIds: [],
   },
 ];
@@ -527,7 +679,7 @@ export function getTileAt(x: number, y: number): TileType {
       const northPortal = iy < 10099 && Math.abs(ix - 9900) <= 4;
       if (!eastGate && !northPortal) return 'wall';
     }
-    if (iy <= 10099 && Math.abs(ix - 9900) <= 2) return 'ruin';
+    if (iy <= 10099 && Math.abs(ix - 9900) === 2) return 'ruin';
     return 'graveyard';
   }
 
@@ -541,6 +693,35 @@ export function getTileAt(x: number, y: number): TileType {
       return 'ruin';
     }
     return 'scorched';
+  }
+
+  // 7b. Handcrafted Landmark #6: Tower of Insolence Gate (10178, 9912)
+  const dToi = Math.hypot(ix - 10178, iy - 9912);
+  if (dToi <= 14) {
+    if (dToi > 11.5 && Math.abs(ix - 10178) > 3 && iy < 9918) return 'ruin';
+    return 'tower_floor';
+  }
+
+  // 7c. Handcrafted Landmarks #7 & #8: Kent Castle & Giran Castle Siege Fortresses
+  for (const castle of Object.values(CASTLE_ZONES)) {
+    if (ix >= castle.minX - 6 && ix <= castle.maxX + 6 && iy >= castle.minY - 6 && iy <= castle.maxY + 14) {
+      if (ix >= castle.minX && ix <= castle.maxX && iy >= castle.minY && iy <= castle.maxY) {
+        const onOuterEdge =
+          ix === castle.minX || ix === castle.maxX || iy === castle.minY || iy === castle.maxY;
+        if (onOuterEdge) {
+          // South siege gate opening (width 7 tiles; SiegeManager controls gate passability during siege!)
+          if (iy === castle.maxY && Math.abs(ix - castle.gateX) <= 3) {
+            return 'castle_floor';
+          }
+          return 'wall';
+        }
+        return 'castle_floor';
+      }
+      // Approach road south of castle gate
+      if (iy > castle.maxY && Math.abs(ix - castle.gateX) <= 4) {
+        return 'dirt';
+      }
+    }
   }
 
   // 8. Procedural Micro-Landmarks (Small Wilderness Camps / Ruins every 180×180 sector outside core)
@@ -624,8 +805,64 @@ export function isWalkableTile(tile: TileType | undefined): boolean {
     tile === 'stone_safe' ||
     tile === 'bridge' ||
     tile === 'scorched' ||
-    tile === 'graveyard'
+    tile === 'graveyard' ||
+    tile === 'dungeon_floor' ||
+    tile === 'tower_floor' ||
+    tile === 'castle_floor'
   );
+}
+
+/**
+ * Deterministic 64x64 chamber & corridor layout for Gludio Dungeon (1F-3F) & Tower of Insolence (1F-5F).
+ */
+export function getDungeonTileAt(mapId: MapId, x: number, y: number): TileType {
+  const def = MAPS[mapId];
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  if (!def || ix < 2 || iy < 2 || ix >= def.width - 2 || iy >= def.height - 2) {
+    return 'wall';
+  }
+  const floorTile: TileType = def.floorTheme === 'tower' ? 'tower_floor' : 'dungeon_floor';
+
+  // Entry Chamber (NW: 4..18, 4..18)
+  const inEntry = ix >= 4 && ix <= 18 && iy >= 4 && iy <= 18;
+  // Central Sanctum (22..42, 22..42)
+  const inCenter = ix >= 22 && ix <= 42 && iy >= 22 && iy <= 42;
+  // NE Wing (42..58, 6..20)
+  const inNe = ix >= 42 && ix <= 58 && iy >= 6 && iy <= 20;
+  // SW Wing (6..20, 42..58)
+  const inSw = ix >= 6 && ix <= 20 && iy >= 42 && iy <= 58;
+  // SE Boss / Stairs-Down Chamber (40..58, 40..58)
+  const inBoss = ix >= 40 && ix <= 58 && iy >= 40 && iy <= 58;
+
+  // Wide connecting stone corridors (width 5 tiles for smooth combat & pathfinding)
+  const inCorrMain =
+    (iy >= 9 && iy <= 13 && ix >= 16 && ix <= 48) ||
+    (ix >= 9 && ix <= 13 && iy >= 16 && iy <= 48) ||
+    (iy >= 29 && iy <= 34 && ix >= 10 && ix <= 52) ||
+    (ix >= 29 && ix <= 34 && iy >= 10 && iy <= 52) ||
+    (iy >= 47 && iy <= 52 && ix >= 16 && ix <= 46) ||
+    (ix >= 47 && ix <= 52 && iy >= 16 && iy <= 46);
+
+  if (inEntry || inCenter || inNe || inSw || inBoss || inCorrMain) {
+    // Decorative obsidian/ruin pillars in central sanctum corners
+    if (
+      inCenter &&
+      ((ix === 26 && iy === 26) ||
+        (ix === 38 && iy === 26) ||
+        (ix === 26 && iy === 38) ||
+        (ix === 38 && iy === 38))
+    ) {
+      return 'ruin';
+    }
+    return floorTile;
+  }
+  return 'wall';
+}
+
+export function getTileAtMap(mapId: MapId, x: number, y: number): TileType {
+  if (mapId === 'world') return getTileAt(x, y);
+  return getDungeonTileAt(mapId, x, y);
 }
 
 export function isWalkable(x: number, y: number): boolean {
@@ -635,6 +872,15 @@ export function isWalkable(x: number, y: number): boolean {
     return false;
   }
   return isWalkableTile(getTileAt(ix, iy));
+}
+
+export function isWalkableOnMap(mapId: MapId, x: number, y: number): boolean {
+  if (mapId === 'world') return isWalkable(x, y);
+  const def = MAPS[mapId];
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  if (!def || ix < 2 || iy < 2 || ix >= def.width - 2 || iy >= def.height - 2) return false;
+  return isWalkableTile(getDungeonTileAt(mapId, ix, iy));
 }
 
 export interface ChunkData {
@@ -727,19 +973,44 @@ export function pickMonsterKindForLocation(x: number, y: number, rand: number): 
   const biome = getBiomeAt(x, y);
 
   if (biome === 'orc_wasteland') {
-    return rand < 0.78 ? 'orc' : 'skeleton';
+    if (rand < 0.48) return 'orc';
+    if (rand < 0.78) return 'orc_archer';
+    if (rand < 0.90) return 'wild_doberman';
+    return 'armored_beetle';
   }
   if (biome === 'cursed_graveyard') {
-    return rand < 0.82 ? 'skeleton' : 'orc';
+    if (rand < 0.42) return 'skeleton';
+    if (rand < 0.68) return 'skeleton_archer';
+    if (rand < 0.85) return 'ghoul';
+    return 'skeleton_mage';
   }
   if (biome === 'abyssal_scorched') {
-    return rand < 0.65 ? 'skeleton' : 'orc';
+    if (rand < 0.32) return 'skeleton_mage';
+    if (rand < 0.62) return 'armored_beetle';
+    if (rand < 0.85) return 'ghoul';
+    return 'skeleton_archer';
   }
   if (biome === 'swamp_valley') {
-    return rand < 0.45 ? 'slime' : rand < 0.8 ? 'orc' : 'skeleton';
+    if (rand < 0.35) return 'slime';
+    if (rand < 0.58) return 'ghoul';
+    if (rand < 0.78) return 'wild_bear';
+    return 'orc_archer';
   }
-  // Gludin Forest near capital: slimes close to town, orcs further out
-  if (dist < 62) return rand < 0.82 ? 'slime' : 'orc';
-  if (dist < 130) return rand < 0.45 ? 'slime' : rand < 0.85 ? 'orc' : 'skeleton';
-  return rand < 0.25 ? 'slime' : rand < 0.65 ? 'orc' : 'skeleton';
+  // Gludin Forest near capital: slimes & tameable wild wolves close to town, dobermans/orcs further out
+  if (dist < 62) {
+    if (rand < 0.65) return 'slime';
+    if (rand < 0.85) return 'wild_wolf';
+    return 'orc';
+  }
+  if (dist < 130) {
+    if (rand < 0.30) return 'slime';
+    if (rand < 0.46) return 'wild_wolf';
+    if (rand < 0.58) return 'wild_doberman';
+    if (rand < 0.80) return 'orc';
+    return 'orc_archer';
+  }
+  if (rand < 0.20) return 'wild_bear';
+  if (rand < 0.45) return 'orc_archer';
+  if (rand < 0.75) return 'skeleton';
+  return 'armored_beetle';
 }

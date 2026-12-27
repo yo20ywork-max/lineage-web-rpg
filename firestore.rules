@@ -1,17 +1,22 @@
 rules_version = '2';
 
-// Assumed Data Model:
-// - Collection users (ID: {uid}) -> fields: uid: string (<= 128), email: string (<= 200), displayName: string (<= 80), role: 'player' | 'gm', isBanned: bool, banReason: string|null, createdAt: string, lastLoginAt: string.
-// - Collection characters (ID: {characterId}) -> fields: id: string, ownerId: string (Firebase UID), ownerEmail: string, name: string (<= 20), classType: 'royal' | 'knight' | 'elf' | 'wizard', level: number, exp: number, hp: number, maxHp: number, mp: number, maxMp: number, gold: number, alignment: number, posX: number, posY: number, autoPotionEnabled: bool, autoPotionThreshold: number, hotbar: list, inventory: list, createdAt: string, updatedAt: string.
-// - Collection serverConfig (ID: 'global') -> fields: expRate: number, dropRate: number, enchantBaseSuccessRate: number, updatedAt: string.
-// - Collection eventLogs (ID: {logId}) -> fields: id: string, category: string, message: string, metadata: map, createdAt: string.
+// Assumed Data Model (All mutations are authoritative server-side via Firebase Admin SDK after verifyIdToken):
+// - users/{uid}: User profile & GM/ban status
+// - characters/{characterId}: Character stats, mapId, inventory, learnedSkills, elfElement, bookmarks, pssConfig
+// - serverConfig/{configId}: 'global' rates & 'eventBonus' scheduled event multipliers
+// - eventLogs/{logId}: Real-time game event stream
+// - warehouses/{ownerId}: Account-shared Dwarf warehouse (items & gold)
+// - pledges/{pledgeId}: Royal Blood Pledges, members, pledge warehouse, war status
+// - marketListings/{listingId}: Global Exchange listings
+// - castles/{castleId}: Kent & Giran Castle siege state, ownership, tax rate, treasury
+// - mails/{mailId}: Mailbox rewards & Exchange sale payouts
+// - pets/{petId}: Tamed pets (wolf/doberman/bear)
+// - auditLogs/{auditId}: Anti-cheat & economy transaction audit logs
 //
-// Access Matrix (All mutations are authoritative server-side via Firebase Admin SDK after verifyIdToken):
-// - users/{uid} -> get: owner (uid == auth.uid) or bootstrapped GM admin; list: GM admin only; create/update/delete: server-only (false).
-// - characters/{characterId} -> get/list: owner (resource.data.ownerId == auth.uid) or GM admin; create/update/delete: server-only (false).
-// - serverConfig/{configId} -> get: signed-in users for 'global' doc only; list: GM admin only; create/update/delete: server-only (false).
-// - eventLogs/{logId} -> get/list: GM admin only; create/update/delete: server-only (false).
-// - All other paths -> denied by default.
+// Access Matrix:
+// - All client writes are strictly denied (allow create, update, delete: if false).
+// - All new server-managed collections deny public reads; admin read-only allowed for operational auditing.
+// - All other paths denied by default.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -42,12 +47,48 @@ service cloud.firestore {
     }
 
     match /serverConfig/{configId} {
-      allow get: if isAuthenticated() && configId == 'global';
+      allow get: if isAuthenticated() && (configId == 'global' || configId == 'eventBonus');
       allow list: if isAdmin();
       allow create, update, delete: if false;
     }
 
     match /eventLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /warehouses/{ownerId} {
+      allow get: if isOwner(ownerId) || isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /pledges/{pledgeId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /marketListings/{listingId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /castles/{castleId} {
+      allow get, list: if isAuthenticated();
+      allow create, update, delete: if false;
+    }
+
+    match /mails/{mailId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /pets/{petId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /auditLogs/{auditId} {
       allow get, list: if isAdmin();
       allow create, update, delete: if false;
     }

@@ -6,8 +6,11 @@ import {
   getItemTemplate,
   getRegionNameAt,
   isInSafeZone,
+  MAPS,
+  POLYMORPHS,
   SKILLS,
   type AnnouncementEvent,
+  type CastlePublicState,
   type ChatMessage,
   type GroundItemState,
   type InventoryItem,
@@ -17,12 +20,25 @@ import {
   type UserProfile,
 } from '@lineage/shared';
 import { assets } from './engine/AssetLoader.js';
+import { audio } from './engine/AudioManager.js';
 import { GameRenderer } from './engine/GameRenderer.js';
 import { getSvgIcon } from './engine/ItemIcons.js';
 import { GameClient } from './net/GameClient.js';
+import { BookmarkModal } from './ui/BookmarkModal.js';
 import { InventoryModal } from './ui/InventoryModal.js';
 import { LoginScreen } from './ui/LoginScreen.js';
+import { MailModal } from './ui/MailModal.js';
+import { MarketModal } from './ui/MarketModal.js';
+import { PartyPanel } from './ui/PartyPanel.js';
+import { PetPanel } from './ui/PetPanel.js';
+import { PledgeModal } from './ui/PledgeModal.js';
+import { PolymorphModal } from './ui/PolymorphModal.js';
+import { PssModal } from './ui/PssModal.js';
 import { ShopModal } from './ui/ShopModal.js';
+import { SiegeModal } from './ui/SiegeModal.js';
+import { SkillsElementModal } from './ui/SkillsElementModal.js';
+import { TradeModal } from './ui/TradeModal.js';
+import { WarehouseModal } from './ui/WarehouseModal.js';
 import { WorldMapModal } from './ui/WorldMapModal.js';
 
 void assets.loadAll();
@@ -35,6 +51,8 @@ let selfState: PlayerPrivateState | null = null;
 let inventory: InventoryItem[] = [];
 let groundItems: GroundItemState[] = [];
 let npcs: NpcDef[] = [];
+let castlesState: CastlePublicState[] = [];
+let unreadMailCount = 0;
 let serverConfig: ServerConfig = { expRate: 1, dropRate: 1, enchantBaseSuccessRate: 33 };
 let announcementTimer: number | null = null;
 let gmToastTimer: number | null = null;
@@ -49,6 +67,7 @@ function showLoginScreen(errorMessage?: string): void {
     clearInterval(hudTickInterval);
     hudTickInterval = null;
   }
+  audio.stop();
   activeLoginScreen?.destroy();
   activeLoginScreen = new LoginScreen(appRoot, client, (characterId, userProfile) => {
     enterGameWorld(characterId, userProfile);
@@ -69,6 +88,8 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
       <div id="reconnect-banner" class="reconnect-banner"><span class="reconnect-dot"></span><span id="reconnect-text">重新連線中…</span></div>
       <div id="announcement-bar" class="announcement-bar"></div>
       <div id="gm-toast" class="gm-toast"></div>
+      <div id="social-invite-bar" class="social-invite-bar"></div>
+      <div id="player-context-menu" class="player-context-menu"></div>
 
       <!-- Top-Left Nameplate & Region -->
       <div id="hud-top-left" class="medieval-panel hud-top-left">
@@ -84,6 +105,11 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
         </div>
       </div>
 
+      <!-- Party Sidebar (Left Edge below Nameplate) -->
+      <div id="party-panel-root" class="party-panel-root" style="display:none;"></div>
+      <!-- Pet & Summon Sidebar -->
+      <div id="pet-panel-root" class="pet-panel-root"></div>
+
       <!-- Top-Right Streaming Radar Minimap & Menu Buttons -->
       <div class="hud-top-right">
         <div class="medieval-panel minimap-wrap">
@@ -91,8 +117,17 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
         </div>
         <div class="quick-menu-row">
           <button class="medieval-btn primary" id="btn-open-inv">行囊與衝裝 (I)</button>
+          <button class="medieval-btn" id="btn-open-skills">技能書 (K)</button>
+          <button class="medieval-btn" id="btn-open-pledge">血盟 (C)</button>
+          <button class="medieval-btn" id="btn-open-market">擺攤／市集</button>
+          <button class="medieval-btn" id="btn-open-siege">攻城戰</button>
+          <button class="medieval-btn" id="btn-open-mail">信箱<span id="mail-unread-badge" class="mail-badge-dot" style="display:none;">0</span></button>
+          <button class="medieval-btn" id="btn-open-poly">變身 (P)</button>
+          <button class="medieval-btn" id="btn-open-bm">記憶 (B)</button>
+          <button class="medieval-btn" id="btn-open-pss">PSS 輔助</button>
           <button class="medieval-btn" id="btn-open-map">世界地圖 (M)</button>
           <button class="medieval-btn" id="btn-pickup-near">拾取 (G)</button>
+          <button class="medieval-btn" id="btn-toggle-audio">${audio.isMuted() ? '音效：關' : '音效：開'}</button>
           ${userProfile.role === 'gm' ? `<a href="${adminHref}" target="_blank" rel="noopener noreferrer" class="medieval-btn" style="text-decoration:none;color:#e8c468;">GM 中樞</a>` : ''}
           <button class="medieval-btn" id="btn-switch-char">切換角色</button>
         </div>
@@ -102,10 +137,13 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
       <div class="medieval-panel hud-chat">
         <div id="chat-messages" class="chat-messages"></div>
         <form id="chat-form" class="chat-input-row">
-          <input id="chat-input" type="text" placeholder="按 Enter 輸入公頻訊息..." maxlength="160" />
+          <input id="chat-input" type="text" placeholder="公頻 / @隊頻 / %盟頻 / /記憶 地名..." maxlength="160" />
           <button type="submit">發言</button>
         </form>
       </div>
+
+      <!-- Active Buff Timer Bar above Bottom-Center HUD -->
+      <div id="hud-buff-bar" class="hud-buff-bar"></div>
 
       <!-- Bottom-Center Classic Embossed Lineage 1 Status & Hotbar -->
       <div class="medieval-panel hud-bottom-center">
@@ -152,12 +190,18 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
       <div id="inventory-modal" class="modal-overlay"></div>
       <div id="shop-modal" class="modal-overlay"></div>
       <div id="worldmap-modal" class="modal-overlay"></div>
+      <div id="poly-modal" class="modal-overlay"></div>
+      <div id="bookmark-modal" class="modal-overlay"></div>
+      <div id="pss-modal" class="modal-overlay"></div>
+      <div id="trade-modal" class="modal-overlay"></div>
+      <div id="warehouse-modal" class="modal-overlay"></div>
+      <div id="pledge-modal" class="modal-overlay"></div>
 
       <!-- Death / Respawn Modal -->
       <div id="death-modal" class="modal-overlay">
         <div class="medieval-panel" style="padding:26px 32px;text-align:center;max-width:380px;">
           <h2 style="margin:0 0 8px;color:#d9534f;">你已力竭倒下</h2>
-          <p style="font-size:13px;color:#d6c7ae;margin-bottom:18px;">點擊下方按鈕返回說話之島主城安全區重新整備。</p>
+          <p style="font-size:13px;color:#d6c7ae;margin-bottom:18px;">點擊下方按鈕返回說話之島主城安全區重新整備；遺失經驗可至神殿向修女艾琳贖回。</p>
           <button id="btn-respawn" class="medieval-btn primary" style="padding:10px 26px;font-size:15px;">回城復活</button>
         </div>
       </div>
@@ -172,37 +216,238 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
   const onResize = () => renderer?.resize();
   window.addEventListener('resize', onResize);
 
+  const polyModal = new PolymorphModal(document.getElementById('poly-modal')!, {
+    onPolymorph: (polyId, scrollItemId) => socket.emit('player:polymorph', { polyId, scrollItemId }),
+  });
+
+  const bookmarkModal = new BookmarkModal(document.getElementById('bookmark-modal')!, {
+    onAdd: (name) => socket.emit('player:bookmarkAdd', { name }),
+    onDelete: (bookmarkId) => socket.emit('player:bookmarkDelete', { bookmarkId }),
+    onTeleport: (bookmarkId, scrollItemId) => socket.emit('player:teleportBookmark', { bookmarkId, scrollItemId }),
+  });
+
+  const pssModal = new PssModal(document.getElementById('pss-modal')!, {
+    onSave: (patch) => socket.emit('player:setPssConfig', patch),
+  });
+
+  const tradeModal = new TradeModal(document.getElementById('trade-modal')!, {
+    onAddItem: (inventoryItemId, quantity) => socket.emit('trade:addItem', { inventoryItemId, quantity }),
+    onRemoveItem: (inventoryItemId) => socket.emit('trade:removeItem', { inventoryItemId }),
+    onSetGold: (gold) => socket.emit('trade:setGold', { gold }),
+    onLock: () => socket.emit('trade:lock'),
+    onConfirm: () => socket.emit('trade:confirm'),
+    onCancel: () => socket.emit('trade:cancel'),
+  });
+
+  const warehouseModal = new WarehouseModal(document.getElementById('warehouse-modal')!, {
+    onOpenRequest: () => socket.emit('warehouse:open'),
+    onDeposit: (p) => socket.emit('warehouse:deposit', p),
+    onWithdraw: (p) => socket.emit('warehouse:withdraw', p),
+  });
+
+  const pledgeModal = new PledgeModal(document.getElementById('pledge-modal')!, {
+    onOpenRequest: () => socket.emit('pledge:open'),
+    onCreate: (name, emblem) => socket.emit('pledge:create', { name, emblem }),
+    onInvite: (targetName) => socket.emit('pledge:invite', { targetName }),
+    onLeave: () => socket.emit('pledge:leave'),
+    onKick: (targetCharId) => socket.emit('pledge:kick', { targetCharId }),
+    onSetRank: (targetCharId, rank) => socket.emit('pledge:setRank', { targetCharId, rank }),
+    onDisband: () => socket.emit('pledge:disband'),
+    onDeposit: (p) => socket.emit('pledge:deposit', p),
+    onWithdraw: (p) => socket.emit('pledge:withdraw', p),
+    onDeclareWar: (targetPledgeId) => socket.emit('pledge:declareWar', { targetPledgeId }),
+    onEndWar: (targetPledgeId) => socket.emit('pledge:endWar', { targetPledgeId }),
+  });
+
+  const partyPanel = new PartyPanel(document.getElementById('party-panel-root')!, {
+    onLeave: () => socket.emit('party:leave'),
+    onKick: (targetCharId) => socket.emit('party:kick', { targetCharId }),
+    onSetLootMode: (lootMode) => socket.emit('party:setLootMode', { lootMode }),
+  });
+
   const invModal = new InventoryModal(document.getElementById('inventory-modal')!, {
     onEquip: (id) => socket.emit('player:equip', { inventoryItemId: id }),
     onUseItem: (id) => socket.emit('player:useItem', { inventoryItemId: id }),
     onEnchant: (scrollItemId, targetItemId) => socket.emit('player:enchant', { scrollItemId, targetItemId }),
+    onAllocateStat: (stat) => socket.emit('player:allocateStat', { stat }),
+    onOpenPolymorph: (scrollItemId) => polyModal.open(scrollItemId),
+    onOpenBookmarks: (scrollItemId) => bookmarkModal.open(scrollItemId),
   });
 
   const shopModal = new ShopModal(document.getElementById('shop-modal')!, {
     onBuy: (npcId, itemTemplateId, quantity) => socket.emit('player:shopBuy', { npcId, itemTemplateId, quantity }),
     onSell: (npcId, inventoryItemId, quantity) => socket.emit('player:shopSell', { npcId, inventoryItemId, quantity }),
     onTeleport: (destinationId) => socket.emit('player:teleport', { destinationId }),
+    onRedeemExp: (npcId) => socket.emit('player:redeemExp', { npcId }),
   });
 
   const worldMapModal = new WorldMapModal(document.getElementById('worldmap-modal')!);
+  const viewportEl = document.querySelector('.game-viewport') as HTMLElement;
 
-  // Canvas Mouse Interactions (Priority: NPC / Monster / Player / Ground Item > Floor)
+  const petPanel = new PetPanel(document.getElementById('pet-panel-root')!, {
+    onCommand: (command, petId) => socket.emit('pet:command', { command, petId }),
+    onFeed: (petId) => socket.emit('pet:feed', { petId }),
+    onDismiss: (petId) => socket.emit('pet:dismiss', { petId }),
+  });
+
+  const marketModal = new MarketModal(viewportEl, {
+    onSearch: (filters) => socket.emit('market:list', filters),
+    onCreateListing: (inventoryItemId, quantity, price) =>
+      socket.emit('market:create', { inventoryItemId, quantity, price }),
+    onBuyListing: (listingId) => socket.emit('market:buy', { listingId }),
+    onCancelListing: (listingId) => socket.emit('market:cancel', { listingId }),
+    onOpenStall: (title, items) => socket.emit('stall:open', { title, items }),
+    onCloseStall: () => socket.emit('stall:close'),
+    onBuyFromStall: (sellerCharId, inventoryItemId, quantity) =>
+      socket.emit('stall:buy', { sellerCharId, inventoryItemId, quantity }),
+  });
+
+  const skillsModal = new SkillsElementModal(viewportEl, {
+    onCastSkill: (skillId) => socket.emit('player:skill', { skillId }),
+    onBindHotbar: (hotbar) => socket.emit('player:setHotbar', { hotbar }),
+    onChooseElfElement: (element) => socket.emit('elf:chooseElement', { element }),
+  });
+
+  const siegeModal = new SiegeModal(viewportEl, {
+    onSetTax: (castleId, taxRate) => socket.emit('siege:setTax', { castleId, taxRate }),
+    onWithdrawTreasury: (castleId) => socket.emit('siege:withdrawTreasury', { castleId }),
+    onTeleportCastle: (destinationId) => socket.emit('player:teleport', { destinationId }),
+  });
+
+  const mailModal = new MailModal(viewportEl, {
+    onRefresh: () => socket.emit('mail:list'),
+    onClaim: (mailId) => socket.emit('mail:claim', { mailId }),
+  });
+
+  const ctxMenu = document.getElementById('player-context-menu')!;
+  const hideContextMenu = () => {
+    ctxMenu.classList.remove('open');
+  };
+  window.addEventListener('click', hideContextMenu);
+
+  const inviteBar = document.getElementById('social-invite-bar')!;
+  const showSocialInvite = (label: string, onAccept: () => void, onDecline: () => void) => {
+    inviteBar.innerHTML = `
+      <span class="invite-label">${escapeHtml(label)}</span>
+      <button type="button" class="medieval-btn primary" id="inv-acc-btn" style="padding:3px 10px;font-size:11px;">接受</button>
+      <button type="button" class="medieval-btn danger" id="inv-dec-btn" style="padding:3px 10px;font-size:11px;">婉拒</button>
+    `;
+    inviteBar.classList.add('visible');
+    inviteBar.querySelector('#inv-acc-btn')?.addEventListener('click', () => {
+      inviteBar.classList.remove('visible');
+      onAccept();
+    });
+    inviteBar.querySelector('#inv-dec-btn')?.addEventListener('click', () => {
+      inviteBar.classList.remove('visible');
+      onDecline();
+    });
+  };
+
+  // Unlock procedural Web Audio on first user interaction
+  const unlockOnce = () => {
+    audio.unlock();
+    window.removeEventListener('pointerdown', unlockOnce);
+  };
+  window.addEventListener('pointerdown', unlockOnce);
+
+  // Canvas Mouse Interactions (Priority: NPC / Portal / Siege / Monster / Player / Ground Item > Floor)
   canvas.addEventListener('mousemove', (e) => {
     renderer?.updateHover(e.clientX, e.clientY);
   });
 
+  canvas.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (!renderer) return;
+    const hit = renderer.hitTest(e.clientX, e.clientY);
+    if (hit.type === 'player') {
+      const target = hit.player;
+      ctxMenu.style.left = `${Math.min(window.innerWidth - 170, e.clientX)}px`;
+      ctxMenu.style.top = `${Math.min(window.innerHeight - 150, e.clientY)}px`;
+      ctxMenu.innerHTML = `
+        <div class="ctx-head">${escapeHtml(target.name)} (Lv.${target.level})</div>
+        ${target.stallTitle ? '<button type="button" id="ctx-stall">瀏覽個人攤位</button>' : ''}
+        <button type="button" id="ctx-trade">發起面對面交易</button>
+        <button type="button" id="ctx-party">邀請加入隊伍</button>
+        <button type="button" id="ctx-pledge">邀請加入血盟</button>
+      `;
+      ctxMenu.classList.add('open');
+      ctxMenu.querySelector('#ctx-stall')?.addEventListener('click', () => {
+        socket.emit('stall:view', { sellerCharId: target.id });
+        hideContextMenu();
+      });
+      ctxMenu.querySelector('#ctx-trade')?.addEventListener('click', () => {
+        socket.emit('trade:request', { targetCharId: target.id });
+        hideContextMenu();
+      });
+      ctxMenu.querySelector('#ctx-party')?.addEventListener('click', () => {
+        socket.emit('party:invite', { targetCharId: target.id });
+        hideContextMenu();
+      });
+      ctxMenu.querySelector('#ctx-pledge')?.addEventListener('click', () => {
+        socket.emit('pledge:invite', { targetName: target.name });
+        hideContextMenu();
+      });
+    } else if (
+      hit.type === 'monster' &&
+      (hit.monster.kind === 'wild_wolf' || hit.monster.kind === 'wild_doberman' || hit.monster.kind === 'wild_bear')
+    ) {
+      const mob = hit.monster;
+      ctxMenu.style.left = `${Math.min(window.innerWidth - 170, e.clientX)}px`;
+      ctxMenu.style.top = `${Math.min(window.innerHeight - 100, e.clientY)}px`;
+      ctxMenu.innerHTML = `
+        <div class="ctx-head">${escapeHtml(mob.name)}</div>
+        <button type="button" id="ctx-tame">吹響馴獸哨子馴服</button>
+      `;
+      ctxMenu.classList.add('open');
+      ctxMenu.querySelector('#ctx-tame')?.addEventListener('click', () => {
+        socket.emit('pet:tame', { monsterId: mob.id });
+        hideContextMenu();
+      });
+    } else {
+      hideContextMenu();
+    }
+  });
+
   canvas.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || !renderer) return;
+    hideContextMenu();
+    audio.unlock();
     const hit = renderer.hitTest(e.clientX, e.clientY);
     if (hit.type === 'npc') {
-      shopModal.open(hit.npc);
+      audio.play('ui_click');
+      if (hit.npc.role === 'warehouse') {
+        warehouseModal.open();
+      } else if (hit.npc.role === 'pledge_steward') {
+        pledgeModal.open();
+      } else if (hit.npc.role === 'market_broker' && selfState) {
+        marketModal.openExchange(selfState.id, selfState.gold, inventory, selfState.stallTitle ?? null);
+      } else if (hit.npc.role === 'elf_mentor' && selfState) {
+        skillsModal.open(selfState, true);
+      } else {
+        shopModal.open(hit.npc);
+      }
+    } else if (hit.type === 'portal') {
+      audio.play('teleport');
+      socket.emit('portal:enter', { portalId: hit.portal.id });
+    } else if (hit.type === 'siege_structure') {
+      if (hit.target === 'crown') {
+        socket.emit('siege:captureCrown', { castleId: hit.castleId });
+      } else {
+        socket.emit('siege:attackStructure', { castleId: hit.castleId, target: hit.target });
+      }
     } else if (hit.type === 'monster') {
       renderer.setLockedTarget('monster', hit.monster.id);
       socket.emit('player:attack', { targetType: 'monster', targetId: hit.monster.id });
     } else if (hit.type === 'player') {
-      renderer.setLockedTarget('player', hit.player.id);
-      socket.emit('player:attack', { targetType: 'player', targetId: hit.player.id });
+      if (hit.player.stallTitle) {
+        audio.play('ui_click');
+        socket.emit('stall:view', { sellerCharId: hit.player.id });
+      } else {
+        renderer.setLockedTarget('player', hit.player.id);
+        socket.emit('player:attack', { targetType: 'player', targetId: hit.player.id });
+      }
     } else if (hit.type === 'ground_item') {
+      audio.play('loot');
       socket.emit('player:pickup', { groundItemId: hit.item.id });
     } else {
       renderer.setMoveMarker(hit.wx, hit.wy);
@@ -223,9 +468,53 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
   });
 
   // Quick Buttons
-  document.getElementById('btn-open-inv')?.addEventListener('click', () => invModal.toggle());
-  document.getElementById('btn-open-map')?.addEventListener('click', () => worldMapModal.toggle());
+  document.getElementById('btn-open-inv')?.addEventListener('click', () => {
+    audio.play('ui_click');
+    invModal.toggle();
+  });
+  document.getElementById('btn-open-skills')?.addEventListener('click', () => {
+    audio.play('ui_click');
+    if (selfState) skillsModal.open(selfState, false);
+  });
+  document.getElementById('btn-open-pledge')?.addEventListener('click', () => {
+    audio.play('ui_click');
+    pledgeModal.toggle();
+  });
+  document.getElementById('btn-open-market')?.addEventListener('click', () => {
+    audio.play('ui_click');
+    if (selfState) marketModal.openExchange(selfState.id, selfState.gold, inventory, selfState.stallTitle ?? null);
+  });
+  document.getElementById('btn-open-siege')?.addEventListener('click', () => {
+    audio.play('ui_click');
+    if (selfState) siegeModal.open(castlesState, selfState);
+  });
+  document.getElementById('btn-open-mail')?.addEventListener('click', () => {
+    audio.play('ui_click');
+    mailModal.open();
+  });
+  document.getElementById('btn-open-poly')?.addEventListener('click', () => {
+    audio.play('ui_click');
+    polyModal.toggle();
+  });
+  document.getElementById('btn-open-bm')?.addEventListener('click', () => {
+    audio.play('ui_click');
+    bookmarkModal.toggle();
+  });
+  document.getElementById('btn-open-pss')?.addEventListener('click', () => {
+    audio.play('ui_click');
+    pssModal.toggle();
+  });
+  document.getElementById('btn-open-map')?.addEventListener('click', () => {
+    audio.play('ui_click');
+    worldMapModal.toggle();
+  });
   document.getElementById('btn-pickup-near')?.addEventListener('click', () => pickupNearestGroundItem());
+  const btnAudio = document.getElementById('btn-toggle-audio');
+  btnAudio?.addEventListener('click', () => {
+    const muted = audio.toggleMute();
+    btnAudio.textContent = muted ? '音效：關' : '音效：開';
+    if (!muted) audio.play('ui_click');
+  });
   let intentionalDisconnect = false;
   document.getElementById('btn-switch-char')?.addEventListener('click', () => {
     intentionalDisconnect = true;
@@ -367,15 +656,26 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
         return;
       }
       const tpl = getItemTemplate(item.itemTemplateId);
-      if (tpl?.category === 'scroll_weapon' || tpl?.category === 'scroll_armor') {
+      if (
+        tpl?.category === 'scroll_weapon' ||
+        tpl?.category === 'scroll_armor' ||
+        tpl?.category === 'scroll_weapon_blessed' ||
+        tpl?.category === 'scroll_armor_blessed' ||
+        tpl?.category === 'scroll_weapon_cursed' ||
+        tpl?.category === 'scroll_armor_cursed'
+      ) {
         invModal.open(item.id);
+      } else if (tpl?.category === 'scroll_poly') {
+        polyModal.open(item.id);
+      } else if (tpl?.category === 'scroll_teleport_blessed') {
+        bookmarkModal.open(item.id);
       } else {
         socket.emit('player:useItem', { inventoryItemId: item.id });
       }
     }
   }
 
-  // Keyboard shortcuts (F1..F8, 1..8, I, M, G, Escape, Enter)
+  // Keyboard shortcuts (F1..F8, 1..8, I, P, B, M, G, Escape, Enter)
   const onKeyDown = (e: KeyboardEvent) => {
     const activeTag = document.activeElement?.tagName;
     if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
@@ -392,10 +692,36 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
       invModal.close();
       shopModal.close();
       worldMapModal.close();
+      polyModal.close();
+      bookmarkModal.close();
+      pssModal.close();
+      warehouseModal.close();
+      pledgeModal.close();
+      marketModal.close();
+      skillsModal.close();
+      siegeModal.close();
+      mailModal.close();
+      hideContextMenu();
       return;
     }
     if (e.key === 'i' || e.key === 'I') {
       invModal.toggle();
+      return;
+    }
+    if (e.key === 'k' || e.key === 'K') {
+      if (selfState) skillsModal.open(selfState, false);
+      return;
+    }
+    if (e.key === 'c' || e.key === 'C') {
+      pledgeModal.toggle();
+      return;
+    }
+    if (e.key === 'p' || e.key === 'P') {
+      polyModal.toggle();
+      return;
+    }
+    if (e.key === 'b' || e.key === 'B') {
+      bookmarkModal.toggle();
       return;
     }
     if (e.key === 'm' || e.key === 'M') {
@@ -419,20 +745,48 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
   };
   window.addEventListener('keydown', onKeyDown);
 
+  function formatRemaining(until: number | undefined, now: number): string {
+    const sec = Math.max(0, Math.ceil(((until ?? 0) - now) / 1000));
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : `${s}s`;
+  }
+
+  function updateMailBadge(count: number): void {
+    unreadMailCount = count;
+    const badge = document.getElementById('mail-unread-badge');
+    if (!badge) return;
+    if (count > 0) {
+      badge.textContent = String(count);
+      badge.style.display = 'inline-block';
+    } else {
+      badge.style.display = 'none';
+    }
+  }
+
   function renderHud(): void {
     if (!selfState) return;
     const s = selfState;
+    const now = Date.now();
 
     const nameEl = document.getElementById('hud-name')!;
-    nameEl.textContent = s.name;
-    nameEl.style.color = getAlignmentColor(s.alignment, s.buffs.purpleUntil, Date.now());
+    nameEl.textContent = s.pledgeName ? `〔${s.pledgeEmblem ?? '盟'}〕${s.name}` : s.name;
+    nameEl.style.color = getAlignmentColor(s.alignment, s.buffs.purpleUntil, now);
 
-    const inSafe = isInSafeZone(s.x, s.y);
+    const mapDef = MAPS[s.mapId ?? 'world'];
+    const inSafe = s.mapId === 'world' && isInSafeZone(s.x, s.y);
     const zoneEl = document.getElementById('hud-zone')!;
-    zoneEl.textContent = getRegionNameAt(s.x, s.y);
+    zoneEl.textContent = s.mapId !== 'world' ? `${mapDef.name}・禁飛戰鬥區` : getRegionNameAt(s.x, s.y);
     zoneEl.className = `zone-badge ${inSafe ? 'safe' : 'combat'}`;
 
-    document.getElementById('hud-sub')!.textContent = `Lv.${s.level} ${CLASSES[s.classType].name} ｜ ATK ${s.atk} ｜ DEF ${s.def}`;
+    const weightTag =
+      s.weightState === 'overloaded_82'
+        ? ' ｜ [超重禁攻]'
+        : s.weightState === 'heavy_50'
+          ? ' ｜ [負重50%]'
+          : '';
+    const ptTag = s.statPoints > 0 ? ` ｜ 配點+${s.statPoints}` : '';
+    document.getElementById('hud-sub')!.textContent = `Lv.${s.level} ${CLASSES[s.classType].name} ｜ ATK ${s.atk} ｜ AC ${s.ac}${ptTag}${weightTag}`;
     document.getElementById('hud-align')!.textContent = `正義值 ${s.alignment}（${getAlignmentLabel(s.alignment)}）`;
     document.getElementById('hud-gold')!.textContent = `金幣 ${s.gold.toLocaleString()}`;
     document.getElementById('hud-coords')!.textContent = `座標 (${Math.round(s.x)}, ${Math.round(s.y)})`;
@@ -448,6 +802,50 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     (document.getElementById('bar-exp-fill') as HTMLElement).style.width = `${expPct}%`;
     document.getElementById('bar-exp-text')!.textContent = `EXP ${s.exp} / ${s.expToNext} (${expPct.toFixed(1)}%)`;
 
+    // Render live Active Buff Timer Bar
+    const buffBar = document.getElementById('hud-buff-bar');
+    if (buffBar) {
+      const pills: string[] = [];
+      if (s.buffs.hasteUntil > now) {
+        pills.push(`<div class="buff-pill haste">一段加速 ${formatRemaining(s.buffs.hasteUntil, now)}</div>`);
+      }
+      if ((s.buffs.braveUntil ?? 0) > now) {
+        pills.push(`<div class="buff-pill brave">二段加速 ${formatRemaining(s.buffs.braveUntil, now)}</div>`);
+      }
+      if ((s.buffs.wisdomUntil ?? 0) > now) {
+        pills.push(`<div class="buff-pill wisdom">慎重魔導 ${formatRemaining(s.buffs.wisdomUntil, now)}</div>`);
+      }
+      if (s.buffs.polyId && (s.buffs.polyUntil ?? 0) > now) {
+        const polyName = POLYMORPHS[s.buffs.polyId]?.name ?? s.buffs.polyId;
+        pills.push(`<div class="buff-pill poly">變身：${polyName} ${formatRemaining(s.buffs.polyUntil, now)}</div>`);
+      }
+      if ((s.buffs.holyBarrierUntil ?? 0) > now) {
+        pills.push(`<div class="buff-pill">聖結界 ${formatRemaining(s.buffs.holyBarrierUntil, now)}</div>`);
+      }
+      if ((s.buffs.counterBarrierUntil ?? 0) > now) {
+        pills.push(`<div class="buff-pill">反擊屏障 ${formatRemaining(s.buffs.counterBarrierUntil, now)}</div>`);
+      }
+      if ((s.buffs.daylightUntil ?? 0) > now) {
+        pills.push(`<div class="buff-pill">日光術 ${formatRemaining(s.buffs.daylightUntil, now)}</div>`);
+      }
+      if ((s.buffs.lanternUntil ?? 0) > now) {
+        pills.push(`<div class="buff-pill">亞丁油燈 ${formatRemaining(s.buffs.lanternUntil, now)}</div>`);
+      }
+      if ((s.buffs.poisonUntil ?? 0) > now) {
+        pills.push(`<div class="buff-pill debuff">中毒 ${formatRemaining(s.buffs.poisonUntil, now)}</div>`);
+      }
+      if ((s.buffs.paralyzeUntil ?? 0) > now) {
+        pills.push(`<div class="buff-pill debuff">麻痺 ${formatRemaining(s.buffs.paralyzeUntil, now)}</div>`);
+      }
+      if (s.buffs.atkUpUntil > now) {
+        pills.push(`<div class="buff-pill">攻擊增幅 ${formatRemaining(s.buffs.atkUpUntil, now)}</div>`);
+      }
+      if (s.buffs.defUpUntil > now) {
+        pills.push(`<div class="buff-pill">防禦強化 ${formatRemaining(s.buffs.defUpUntil, now)}</div>`);
+      }
+      buffBar.innerHTML = pills.join('');
+    }
+
     if (!draggingSlider) {
       paintAutoPotUi(s.autoPotionEnabled, s.autoPotionThreshold);
     }
@@ -460,7 +858,6 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     if (s.isDead) deathModal.classList.add('open');
     else deathModal.classList.remove('open');
 
-    const now = Date.now();
     const hbWrap = document.getElementById('hotbar-slots')!;
     hbWrap.innerHTML = s.hotbar
       .map((slot) => {
@@ -516,6 +913,8 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
       boss: '#f5887c',
       pvp: '#fb7185',
       gm: '#78beff',
+      party: '#6ee7b7',
+      pledge: '#c4b5fd',
     };
     div.style.color = colorMap[msg.channel] ?? '#f3e8d2';
     if (msg.channel === 'public' && msg.sender) {
@@ -603,28 +1002,52 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     }
   });
 
-  socket.on('world:init', (payload) => {
+  const applyWorldInit = (payload: import('@lineage/shared').WorldInitPayload) => {
     setReconnectState(false);
     selfState = payload.self;
     inventory = payload.inventory;
     groundItems = payload.groundItems;
     npcs = payload.npcs;
     serverConfig = payload.config;
+    if (payload.castles) castlesState = payload.castles;
+    if (payload.pets) petPanel.setPets(payload.pets);
+    updateMailBadge(selfState.unreadMailCount ?? unreadMailCount);
     renderer?.setState({
+      mapId: selfState.mapId ?? 'world',
       self: selfState,
       players: payload.players,
       monsters: payload.monsters,
+      pets: payload.pets ?? [],
+      castles: payload.castles ?? castlesState,
+      worldTimePhase: payload.worldTimePhase,
       npcs: payload.npcs,
       groundItems: payload.groundItems,
     });
     invModal.updateData(selfState, inventory, serverConfig);
     shopModal.updateData(selfState, inventory);
+    polyModal.updateData(selfState, inventory);
+    bookmarkModal.updateData(selfState, inventory);
+    pssModal.updateData(selfState);
+    tradeModal.updateInventory(inventory, selfState.gold);
+    warehouseModal.updatePlayer(selfState, inventory);
+    pledgeModal.updatePlayer(selfState, inventory);
+    skillsModal.updateSelf(selfState);
+    marketModal.updateState(selfState.id, selfState.gold, inventory, selfState.stallTitle ?? null);
+    siegeModal.update(castlesState, selfState);
+    partyPanel.setSelfId(selfState.id);
     worldMapModal.updateSelf(selfState);
     renderHud();
-  });
+  };
+
+  socket.on('world:init', applyWorldInit);
+  socket.on('map:changed', applyWorldInit);
 
   socket.on('world:tick', (payload) => {
     groundItems = payload.groundItems;
+    if (payload.castles) {
+      castlesState = payload.castles;
+      siegeModal.update(castlesState, selfState);
+    }
     if (selfState) {
       const me = payload.players.find((p) => p.id === selfState!.id);
       if (me) {
@@ -635,21 +1058,27 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
         selfState.isDead = me.isDead;
         selfState.buffs = me.buffs;
         selfState.weaponEnchant = me.weaponEnchant;
+        selfState.stallTitle = me.stallTitle ?? null;
         const coordsEl = document.getElementById('hud-coords');
         if (coordsEl) coordsEl.textContent = `座標 (${Math.round(me.x)}, ${Math.round(me.y)})`;
         const zoneEl = document.getElementById('hud-zone');
         if (zoneEl) {
-          const inSafe = isInSafeZone(me.x, me.y);
-          zoneEl.textContent = getRegionNameAt(me.x, me.y);
+          const mapId = payload.mapId ?? selfState.mapId ?? 'world';
+          const inSafe = mapId === 'world' && isInSafeZone(me.x, me.y);
+          zoneEl.textContent = mapId !== 'world' ? `${MAPS[mapId].name}・禁飛戰鬥區` : getRegionNameAt(me.x, me.y);
           zoneEl.className = `zone-badge ${inSafe ? 'safe' : 'combat'}`;
         }
         worldMapModal.updateSelf(selfState);
       }
     }
     renderer?.setState({
+      mapId: payload.mapId ?? selfState?.mapId ?? 'world',
       self: selfState ?? undefined,
       players: payload.players,
       monsters: payload.monsters,
+      pets: payload.pets ?? [],
+      castles: payload.castles ?? castlesState,
+      worldTimePhase: payload.worldTimePhase,
       groundItems: payload.groundItems,
     });
   });
@@ -657,9 +1086,19 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
   socket.on('self:stats', (payload) => {
     selfState = payload.self;
     inventory = payload.inventory;
-    renderer?.setState({ self: selfState });
+    updateMailBadge(selfState.unreadMailCount ?? unreadMailCount);
+    renderer?.setState({ mapId: selfState.mapId ?? 'world', self: selfState });
     invModal.updateData(selfState, inventory, serverConfig);
     shopModal.updateData(selfState, inventory);
+    polyModal.updateData(selfState, inventory);
+    bookmarkModal.updateData(selfState, inventory);
+    pssModal.updateData(selfState);
+    tradeModal.updateInventory(inventory, selfState.gold);
+    warehouseModal.updatePlayer(selfState, inventory);
+    pledgeModal.updatePlayer(selfState, inventory);
+    skillsModal.updateSelf(selfState);
+    marketModal.updateState(selfState.id, selfState.gold, inventory, selfState.stallTitle ?? null);
+    siegeModal.update(castlesState, selfState);
     worldMapModal.updateSelf(selfState);
     renderHud();
   });
@@ -686,6 +1125,68 @@ function enterGameWorld(characterId: string, userProfile: UserProfile): void {
     if (selfState) {
       invModal.updateData(selfState, inventory, serverConfig);
     }
+  });
+
+  // Phase 2 Social & Economy Listeners
+  socket.on('trade:invite', ({ fromCharId, fromName }) => {
+    showSocialInvite(
+      `[交易邀請] 【${fromName}】想與您進行面對面安全交易`,
+      () => socket.emit('trade:respond', { fromCharId, accept: true }),
+      () => socket.emit('trade:respond', { fromCharId, accept: false }),
+    );
+  });
+  socket.on('trade:state', (state) => {
+    tradeModal.setState(state);
+  });
+  socket.on('trade:closed', ({ reason, completed }) => {
+    tradeModal.close();
+    if (completed) audio.play('loot');
+    appendChat({ id: String(Date.now()), channel: 'system', message: `[交易] ${reason}`, timestamp: Date.now() });
+  });
+
+  socket.on('warehouse:state', (doc) => {
+    warehouseModal.setWarehouse(doc);
+  });
+
+  socket.on('party:inviteReceived', ({ fromCharId, fromName }) => {
+    showSocialInvite(
+      `[組隊邀請] 【${fromName}】邀請您加入冒險隊伍`,
+      () => socket.emit('party:respond', { fromCharId, accept: true }),
+      () => socket.emit('party:respond', { fromCharId, accept: false }),
+    );
+  });
+  socket.on('party:state', (state) => {
+    partyPanel.setState(state);
+  });
+
+  socket.on('pledge:inviteReceived', ({ pledgeId, pledgeName, inviterName }) => {
+    showSocialInvite(
+      `[血盟邀請] 【${inviterName}】邀請您加入血盟【${pledgeName}】`,
+      () => socket.emit('pledge:respond', { pledgeId, accept: true }),
+      () => socket.emit('pledge:respond', { pledgeId, accept: false }),
+    );
+  });
+  socket.on('pledge:state', ({ pledge, allPledges }) => {
+    pledgeModal.setState(pledge, allPledges);
+  });
+
+  // Phase 3 & 4 Listeners: Pets, Stalls, Global Exchange, Castle Siege, Mailbox
+  socket.on('pet:list', ({ pets }) => {
+    petPanel.setPets(pets);
+  });
+  socket.on('stall:detail', (view) => {
+    marketModal.openStallViewer(view, selfState?.gold ?? 0);
+  });
+  socket.on('market:listings', ({ listings }) => {
+    marketModal.setListings(listings);
+  });
+  socket.on('siege:state', ({ castles }) => {
+    castlesState = castles;
+    siegeModal.update(castlesState, selfState);
+  });
+  socket.on('mail:state', ({ mails, unreadCount }) => {
+    updateMailBadge(unreadCount);
+    mailModal.setMails(mails);
   });
 
   socket.on('system:kicked', (payload) => {

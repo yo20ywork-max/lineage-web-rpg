@@ -8,18 +8,24 @@ import type {
   UserProfile,
 } from '@lineage/shared';
 import {
+  Castle,
   Crown,
   ExternalLink,
   LogOut,
+  Mail,
   ScrollText,
   Shield,
+  ShieldAlert,
   Sliders,
   Users,
 } from 'lucide-react';
+import { AuditPanel } from './components/AuditPanel';
 import { ConfigPanel } from './components/ConfigPanel';
 import { DashboardPanel } from './components/DashboardPanel';
+import { MailPanel } from './components/MailPanel';
 import { OperationsPanel } from './components/OperationsPanel';
 import { PlayersPanel } from './components/PlayersPanel';
+import { SiegePanel } from './components/SiegePanel';
 import {
   auth,
   getStandaloneUrl,
@@ -29,7 +35,7 @@ import {
 } from './firebase';
 import { adminApi } from './services/adminApi';
 
-type NavTab = 'dashboard' | 'players' | 'config' | 'operations';
+type NavTab = 'dashboard' | 'players' | 'audit' | 'siege' | 'mail' | 'config' | 'operations';
 
 export function App() {
   const [gmUser, setGmUser] = useState<UserProfile | null>(null);
@@ -247,6 +253,24 @@ export function App() {
       icon: Users,
     },
     {
+      id: 'audit',
+      label: '經濟與稽核日誌',
+      desc: '即時查詢交易、擺攤、交易所、倉庫與衝裝紀錄，監控高頻異常與反外掛警示',
+      icon: ShieldAlert,
+    },
+    {
+      id: 'siege',
+      label: '血盟與攻城中樞',
+      desc: '檢視全服血盟名冊、肯特城與奇岩城歸屬國庫，一鍵宣布攻城開戰、結算與調稅',
+      icon: Castle,
+    },
+    {
+      id: 'mail',
+      label: '全服信箱與活動',
+      desc: '向全服或指定角色信箱派發金幣、祝福卷軸、魔法書，並控制限時經驗掉寶加倍活動',
+      icon: Mail,
+    },
+    {
       id: 'config',
       label: '世界法則調校',
       desc: '即時熱更新全服經驗倍率、掉寶倍率與過安定值衝裝基礎成功率',
@@ -255,7 +279,7 @@ export function App() {
     {
       id: 'operations',
       label: '王國詔書與首領降臨',
-      desc: '頒布全服頂部跑馬燈詔書，於兩萬里大陸任意座標召喚死亡騎士首領',
+      desc: '頒布全服頂部跑馬燈詔書，於兩萬里大陸與地監任意座標召喚世界與樓層首領',
       icon: ScrollText,
     },
   ];
@@ -361,6 +385,9 @@ export function App() {
         {tab === 'players' && (
           <PlayersPanel players={players} onPlayersChange={setPlayers} onNotify={notify} />
         )}
+        {tab === 'audit' && <AuditPanel onNotify={notify} />}
+        {tab === 'siege' && <SiegePanel onNotify={notify} />}
+        {tab === 'mail' && <MailPanel players={players} onNotify={notify} />}
         {tab === 'config' && (
           <ConfigPanel config={config} onConfigUpdated={setConfig} onNotify={notify} />
         )}

@@ -232,6 +232,24 @@ function buildStarterInventory(characterId: string, classType: ClassType): Inven
       isEquipped: false,
       equipSlot: null,
     },
+    {
+      id: makeItemId(),
+      characterId,
+      itemTemplateId: 'scr_poly',
+      quantity: 3,
+      enchantLevel: 0,
+      isEquipped: false,
+      equipSlot: null,
+    },
+    {
+      id: makeItemId(),
+      characterId,
+      itemTemplateId: 'scr_teleport',
+      quantity: 5,
+      enchantLevel: 0,
+      isEquipped: false,
+      equipSlot: null,
+    },
   ];
 }
 

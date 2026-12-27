@@ -1,10 +1,13 @@
 import {
   CHUNK_SIZE,
   createChunkCache,
+  isWalkableOnMap,
   MAP_HEIGHT,
   MAP_WIDTH,
+  MAPS,
   TILE_TYPE_LIST,
   WORLD_BORDER_MARGIN,
+  type MapId,
 } from '@lineage/shared';
 
 export interface GridPoint {
@@ -41,9 +44,20 @@ for (let i = 0; i < TILE_TYPE_LIST.length; i++) {
   WALKABLE_TILE_IDS[i] = t === 'water' || t === 'wall' || t === 'mountain' || t === 'tree' || t === 'ruin' ? 0 : 1;
 }
 
-export function isWalkableFast(x: number, y: number): boolean {
+export type DynamicTileBlocker = (mapId: MapId, tx: number, ty: number) => boolean;
+let dynamicBlocker: DynamicTileBlocker | null = null;
+
+export function setDynamicTileBlocker(fn: DynamicTileBlocker | null): void {
+  dynamicBlocker = fn;
+}
+
+export function isWalkableFast(x: number, y: number, mapId: MapId = 'world'): boolean {
   const tx = Math.floor(x);
   const ty = Math.floor(y);
+  if (dynamicBlocker && dynamicBlocker(mapId, tx, ty)) return false;
+  if (mapId !== 'world') {
+    return isWalkableOnMap(mapId, tx, ty);
+  }
   if (tx < 0 || ty < 0 || tx >= MAP_WIDTH || ty >= MAP_HEIGHT) return false;
   const cx = tx >> 5; // CHUNK_SIZE === 32
   const cy = ty >> 5;
@@ -98,16 +112,16 @@ class MinHeap {
   }
 }
 
-export function findNearestWalkable(x: number, y: number, maxRadius = 8): GridPoint | null {
+export function findNearestWalkable(x: number, y: number, maxRadius = 8, mapId: MapId = 'world'): GridPoint | null {
   const sx = Math.round(x);
   const sy = Math.round(y);
-  if (isWalkableFast(sx, sy)) return { x: sx, y: sy };
+  if (isWalkableFast(sx, sy, mapId)) return { x: sx, y: sy };
 
   for (let r = 1; r <= maxRadius; r++) {
     for (let dy = -r; dy <= r; dy++) {
       for (let dx = -r; dx <= r; dx++) {
         if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
-        if (isWalkableFast(sx + dx, sy + dy)) {
+        if (isWalkableFast(sx + dx, sy + dy, mapId)) {
           return { x: sx + dx, y: sy + dy };
         }
       }
@@ -117,8 +131,7 @@ export function findNearestWalkable(x: number, y: number, maxRadius = 8): GridPo
 }
 
 /**
- * Local bounded A* pathfinder for the 20,000 x 20,000 streaming world.
- * Uses 64-chunk LRU walkability cache + binary min-heap so every query finishes in < 0.3ms.
+ * Local bounded A* pathfinder supporting both the 20,000 x 20,000 world and 64x64 dungeon/tower instances.
  */
 export function findPath(
   startX: number,
@@ -126,10 +139,12 @@ export function findPath(
   goalX: number,
   goalY: number,
   maxSteps = 320,
+  mapId: MapId = 'world',
 ): GridPoint[] {
-  const minB = WORLD_BORDER_MARGIN;
-  const maxBX = MAP_WIDTH - WORLD_BORDER_MARGIN - 1;
-  const maxBY = MAP_HEIGHT - WORLD_BORDER_MARGIN - 1;
+  const mapDef = MAPS[mapId];
+  const minB = mapId === 'world' ? WORLD_BORDER_MARGIN : 2;
+  const maxBX = mapId === 'world' ? MAP_WIDTH - WORLD_BORDER_MARGIN - 1 : mapDef.width - 3;
+  const maxBY = mapId === 'world' ? MAP_HEIGHT - WORLD_BORDER_MARGIN - 1 : mapDef.height - 3;
 
   const sx = Math.max(minB, Math.min(maxBX, Math.round(startX)));
   const sy = Math.max(minB, Math.min(maxBY, Math.round(startY)));
@@ -144,7 +159,7 @@ export function findPath(
     clampedGy = Math.round(sy + (clampedGy - sy) * ratio);
   }
 
-  const resolvedGoal = findNearestWalkable(clampedGx, clampedGy, 6);
+  const resolvedGoal = findNearestWalkable(clampedGx, clampedGy, 6, mapId);
   if (!resolvedGoal) return [];
 
   const gx = resolvedGoal.x;
@@ -191,9 +206,9 @@ export function findPath(
       const nx = current.x + d.dx;
       const ny = current.y + d.dy;
       if (Math.abs(nx - sx) > MAX_LOCAL_RANGE + 8 || Math.abs(ny - sy) > MAX_LOCAL_RANGE + 8) continue;
-      if (!isWalkableFast(nx, ny)) continue;
+      if (!isWalkableFast(nx, ny, mapId)) continue;
       if (d.dx !== 0 && d.dy !== 0) {
-        if (!isWalkableFast(current.x + d.dx, current.y) || !isWalkableFast(current.x, current.y + d.dy)) {
+        if (!isWalkableFast(current.x + d.dx, current.y, mapId) || !isWalkableFast(current.x, current.y + d.dy, mapId)) {
           continue;
         }
       }

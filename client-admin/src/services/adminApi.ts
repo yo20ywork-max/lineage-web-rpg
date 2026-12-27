@@ -200,14 +200,115 @@ export class AdminApiClient {
     if (!res.ok) throw new Error(data.error || '發送全服公告失敗');
   }
 
-  async spawnBoss(x: number, y: number): Promise<{ ok: boolean; x: number; y: number; id: string }> {
+  async spawnBoss(
+    x: number,
+    y: number,
+    mapId: import('@lineage/shared').MapId = 'world',
+    bossKind: 'death_knight' | 'lich_boss' | 'wyvern_boss' = 'death_knight',
+  ): Promise<{ ok: boolean; x: number; y: number; id: string; mapId?: string }> {
     const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/spawn-boss`, {
       method: 'POST',
-      body: JSON.stringify({ x, y }),
+      body: JSON.stringify({ x, y, mapId, bossKind }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '召喚死亡騎士失敗');
+    if (!res.ok) throw new Error(data.error || '召喚首領失敗');
     return data;
+  }
+
+  async getAuditLogs(flaggedOnly = false): Promise<import('@lineage/shared').AuditLogEntry[]> {
+    const res = await this.fetchAuthed(
+      `${ADMIN_API_BASE}/api/admin/audit?flaggedOnly=${flaggedOnly ? 'true' : 'false'}&limit=120`,
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '無法載入稽核日誌');
+    return data.logs ?? [];
+  }
+
+  async getPledgesAndSiege(): Promise<{
+    pledges: import('@lineage/shared').PledgeDoc[];
+    castles: import('@lineage/shared').CastlePublicState[];
+  }> {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/pledges-siege`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '無法載入血盟與攻城狀態');
+    return { pledges: data.pledges ?? [], castles: data.castles ?? [] };
+  }
+
+  async startSiege(
+    castleId: import('@lineage/shared').CastleId,
+    durationMinutes: number,
+  ): Promise<import('@lineage/shared').CastlePublicState[]> {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/siege/start`, {
+      method: 'POST',
+      body: JSON.stringify({ castleId, durationMinutes }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '開啟攻城戰失敗');
+    return data.castles ?? [];
+  }
+
+  async endSiege(
+    castleId: import('@lineage/shared').CastleId,
+  ): Promise<import('@lineage/shared').CastlePublicState[]> {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/siege/end`, {
+      method: 'POST',
+      body: JSON.stringify({ castleId }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '結束攻城戰失敗');
+    return data.castles ?? [];
+  }
+
+  async setSiegeTax(
+    castleId: import('@lineage/shared').CastleId,
+    taxRate: number,
+  ): Promise<import('@lineage/shared').CastlePublicState[]> {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/siege/tax`, {
+      method: 'POST',
+      body: JSON.stringify({ castleId, taxRate }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '調整城堡稅率失敗');
+    return data.castles ?? [];
+  }
+
+  async sendMail(payload: {
+    targetCharId: string;
+    subject: string;
+    body: string;
+    gold: number;
+    items: import('@lineage/shared').MailAttachmentItem[];
+  }): Promise<{ ok: boolean; sentCount: number }> {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/mail/send`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '寄送王國信件失敗');
+    return data;
+  }
+
+  async getEventBonus(): Promise<import('@lineage/shared').EventBonusConfig> {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/event-bonus`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '無法載入活動倍率');
+    return data.bonus;
+  }
+
+  async updateEventBonus(payload: {
+    active: boolean;
+    name: string;
+    expBonusMult: number;
+    dropBonusMult: number;
+    durationMinutes: number;
+  }): Promise<import('@lineage/shared').EventBonusConfig> {
+    const res = await this.fetchAuthed(`${ADMIN_API_BASE}/api/admin/event-bonus`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '更新活動倍率失敗');
+    return data.bonus;
   }
 }
 

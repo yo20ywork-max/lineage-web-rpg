@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { MAP_HEIGHT, MAP_WIDTH, SAFE_ZONE, WORLD_BORDER_MARGIN } from '@lineage/shared';
+import { MAP_HEIGHT, MAP_WIDTH, MAPS, SAFE_ZONE, WORLD_BORDER_MARGIN, type MapId } from '@lineage/shared';
 import { ScrollText, Skull } from 'lucide-react';
 import { adminApi } from '../services/adminApi';
 
@@ -7,15 +7,25 @@ interface Props {
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-const BOSS_PRESETS = [
-  { label: '東門森林近郊', x: 10036, y: 10000 },
-  { label: '古魯丁溪流石橋', x: 10064, y: 10000 },
-  { label: '妖魔部落要塞', x: 10140, y: 9940 },
-  { label: '死亡騎士深淵祭壇', x: 10220, y: 10220 },
+type BossKind = 'death_knight' | 'lich_boss' | 'wyvern_boss';
+
+const BOSS_LABELS: Record<BossKind, string> = {
+  death_knight: '死亡騎士首領',
+  lich_boss: '古魯丁巫妖王',
+  wyvern_boss: '傲慢赤炎飛龍',
+};
+
+const BOSS_PRESETS: Array<{ label: string; mapId: MapId; bossKind: BossKind; x: number; y: number }> = [
+  { label: '東門森林近郊', mapId: 'world', bossKind: 'death_knight', x: 10036, y: 10000 },
+  { label: '死亡騎士深淵祭壇', mapId: 'world', bossKind: 'death_knight', x: 10220, y: 10220 },
+  { label: '古魯丁地監 3F', mapId: 'dungeon_gludio_3f', bossKind: 'lich_boss', x: 46, y: 46 },
+  { label: '傲慢之塔 5F 聖域', mapId: 'tower_insolence_5f', bossKind: 'wyvern_boss', x: 46, y: 46 },
 ];
 
 export function OperationsPanel({ onNotify }: Props) {
   const [announcement, setAnnouncement] = useState('');
+  const [mapId, setMapId] = useState<MapId>('world');
+  const [bossKind, setBossKind] = useState<BossKind>('death_knight');
   const [bossX, setBossX] = useState('10036');
   const [bossY, setBossY] = useState('10000');
 
@@ -34,12 +44,17 @@ export function OperationsPanel({ onNotify }: Props) {
   const handleSpawnBoss = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await adminApi.spawnBoss(Number(bossX), Number(bossY));
-      onNotify(`已於座標 (${res.x}, ${res.y}) 召喚【死亡騎士 Boss】並向全服發出警訊。`);
+      const res = await adminApi.spawnBoss(Number(bossX), Number(bossY), mapId, bossKind);
+      onNotify(
+        `已於【${MAPS[mapId].name}】座標 (${res.x}, ${res.y}) 召喚【${BOSS_LABELS[bossKind]}】並向全服發出警訊。`,
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : '召喚失敗', true);
     }
   };
+
+  const isWorld = mapId === 'world';
+  const curMap = MAPS[mapId];
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -60,7 +75,7 @@ export function OperationsPanel({ onNotify }: Props) {
             {[
               '王國慶典開啟：全服經驗與掉寶加倍祝福現正降臨亞丁大陸。',
               '緊急警訊：死亡騎士軍團將於說話之島東門外古魯丁森林現身！',
-              '王國中樞正在派發武器與盔甲強化卷軸，請各位冒險者檢視行囊。',
+              '攻城號角即將吹響：請各大血盟整備物資，前往肯特城與奇岩城集結！',
             ].map((tpl) => (
               <button
                 key={tpl}
@@ -88,15 +103,15 @@ export function OperationsPanel({ onNotify }: Props) {
         </form>
       </div>
 
-      {/* One-Click Death Knight Boss Spawner (20,000 x 20,000 compatible) */}
+      {/* Multi-Map World & Dungeon Boss Spawner */}
       <div className="aden-panel p-6">
         <div className="mb-4 flex items-center gap-3 border-b border-[#4a3820] pb-4">
           <span className="inline-flex h-10 w-10 items-center justify-center rounded-sm border border-[#b8443c] bg-[#36110e] text-[#f59892]">
             <Skull className="h-5 w-5" />
           </span>
           <div>
-            <h3 className="text-base font-bold tracking-wide text-[#f2dba2]">召喚「死亡騎士首領」</h3>
-            <p className="text-xs text-[#9e8e74]">於兩萬里大陸指定野外座標即時降臨區域首領，遠征區域將依距離強化階級</p>
+            <h3 className="text-base font-bold tracking-wide text-[#f2dba2]">召喚世界與地監首領</h3>
+            <p className="text-xs text-[#9e8e74]">支援於亞丁大陸、古魯丁地監或傲慢之塔即時降臨區域首領</p>
           </div>
         </div>
 
@@ -107,6 +122,8 @@ export function OperationsPanel({ onNotify }: Props) {
                 key={p.label}
                 type="button"
                 onClick={() => {
+                  setMapId(p.mapId);
+                  setBossKind(p.bossKind);
                   setBossX(String(p.x));
                   setBossY(String(p.y));
                 }}
@@ -119,13 +136,50 @@ export function OperationsPanel({ onNotify }: Props) {
 
           <div className="grid grid-cols-2 gap-4">
             <div>
+              <label className="mb-1 block text-xs font-bold text-[#c4b08c]">目標地圖</label>
+              <select
+                value={mapId}
+                onChange={(e) => {
+                  const next = e.target.value as MapId;
+                  setMapId(next);
+                  if (next !== 'world') {
+                    setBossX('42');
+                    setBossY('42');
+                  } else {
+                    setBossX('10036');
+                    setBossY('10000');
+                  }
+                }}
+                className="aden-input"
+              >
+                {Object.values(MAPS).map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold text-[#c4b08c]">首領類型</label>
+              <select
+                value={bossKind}
+                onChange={(e) => setBossKind(e.target.value as BossKind)}
+                className="aden-input"
+              >
+                <option value="death_knight">死亡騎士首領</option>
+                <option value="lich_boss">古魯丁巫妖王</option>
+                <option value="wyvern_boss">傲慢赤炎飛龍</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
               <label className="mb-1 block text-xs font-bold text-[#c4b08c]">
-                野外 X 座標 ({WORLD_BORDER_MARGIN + 2}~{MAP_WIDTH - WORLD_BORDER_MARGIN - 2})
+                目標 X ({isWorld ? `${WORLD_BORDER_MARGIN + 2}~${MAP_WIDTH - WORLD_BORDER_MARGIN - 2}` : `4~${curMap.width - 4}`})
               </label>
               <input
                 type="number"
-                min={WORLD_BORDER_MARGIN + 2}
-                max={MAP_WIDTH - WORLD_BORDER_MARGIN - 2}
                 value={bossX}
                 onChange={(e) => setBossX(e.target.value)}
                 className="aden-input"
@@ -133,12 +187,10 @@ export function OperationsPanel({ onNotify }: Props) {
             </div>
             <div>
               <label className="mb-1 block text-xs font-bold text-[#c4b08c]">
-                野外 Y 座標 ({WORLD_BORDER_MARGIN + 2}~{MAP_HEIGHT - WORLD_BORDER_MARGIN - 2})
+                目標 Y ({isWorld ? `${WORLD_BORDER_MARGIN + 2}~${MAP_HEIGHT - WORLD_BORDER_MARGIN - 2}` : `4~${curMap.height - 4}`})
               </label>
               <input
                 type="number"
-                min={WORLD_BORDER_MARGIN + 2}
-                max={MAP_HEIGHT - WORLD_BORDER_MARGIN - 2}
                 value={bossY}
                 onChange={(e) => setBossY(e.target.value)}
                 className="aden-input"
@@ -152,7 +204,7 @@ export function OperationsPanel({ onNotify }: Props) {
 
           <button type="submit" className="aden-btn aden-btn-crimson px-5 py-2.5 text-sm">
             <Skull className="h-4 w-4" />
-            立即召喚死亡騎士首領
+            立即召喚【{BOSS_LABELS[bossKind]}】
           </button>
         </form>
       </div>

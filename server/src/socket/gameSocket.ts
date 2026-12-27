@@ -112,6 +112,320 @@ export function attachGameSocket(
       world.handleTeleport(p, String(payload?.destinationId ?? ''));
     });
 
+    socket.on('player:polymorph', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.handlePolymorph(p, payload.polyId, payload.scrollItemId);
+    });
+
+    socket.on('player:bookmarkAdd', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.handleBookmarkAdd(p, String(payload?.name ?? ''));
+    });
+
+    socket.on('player:bookmarkDelete', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.handleBookmarkDelete(p, String(payload?.bookmarkId ?? ''));
+    });
+
+    socket.on('player:teleportBookmark', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.handleTeleportBookmark(p, String(payload?.bookmarkId ?? ''), payload?.scrollItemId);
+    });
+
+    socket.on('player:redeemExp', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.handleRedeemExp(p, String(payload?.npcId ?? ''));
+    });
+
+    socket.on('player:setPssConfig', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.handleSetPssConfig(p, payload ?? {});
+    });
+
+    socket.on('player:allocateStat', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.handleAllocateStat(p, payload.stat);
+    });
+
+    socket.on('player:repairWeapon', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.handleRepairWeapon(p, payload?.whetstoneItemId, payload?.weaponItemId);
+    });
+
+    // Phase 2: Face-to-Face Trade
+    socket.on('trade:request', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.tradeManager.requestTrade(p, String(payload?.targetCharId ?? ''));
+    });
+    socket.on('trade:respond', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.tradeManager.respondTrade(p, String(payload?.fromCharId ?? ''), Boolean(payload?.accept));
+    });
+    socket.on('trade:addItem', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.tradeManager.addItem(p, String(payload?.inventoryItemId ?? ''), Number(payload?.quantity ?? 1));
+    });
+    socket.on('trade:removeItem', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.tradeManager.removeItem(p, String(payload?.inventoryItemId ?? ''));
+    });
+    socket.on('trade:setGold', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.tradeManager.setGold(p, Number(payload?.gold ?? 0));
+    });
+    socket.on('trade:lock', () => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.tradeManager.lock(p);
+    });
+    socket.on('trade:confirm', () => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.tradeManager.confirm(p);
+    });
+    socket.on('trade:cancel', () => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.tradeManager.cancel(p);
+    });
+
+    // Phase 2: Account-Shared Dwarf Warehouse
+    socket.on('warehouse:open', () => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.warehouseManager.open(p);
+    });
+    socket.on('warehouse:deposit', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.warehouseManager.deposit(p, payload ?? {});
+    });
+    socket.on('warehouse:withdraw', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.warehouseManager.withdraw(p, payload ?? {});
+    });
+
+    // Phase 2: Party System
+    socket.on('party:invite', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.partyManager.invite(p, String(payload?.targetCharId ?? ''));
+    });
+    socket.on('party:respond', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.partyManager.respond(p, String(payload?.fromCharId ?? ''), Boolean(payload?.accept));
+    });
+    socket.on('party:leave', () => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.partyManager.leave(p);
+    });
+    socket.on('party:kick', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.partyManager.kick(p, String(payload?.targetCharId ?? ''));
+    });
+    socket.on('party:setLootMode', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.partyManager.setLootMode(p, payload.lootMode);
+    });
+
+    // Phase 2: Blood Pledge System
+    socket.on('pledge:open', () => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.pledgeManager.sendPledgeState(p);
+    });
+    socket.on('pledge:create', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.pledgeManager.create(p, String(payload?.name ?? ''), String(payload?.emblem ?? ''));
+    });
+    socket.on('pledge:invite', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.pledgeManager.invite(p, String(payload?.targetName ?? ''));
+    });
+    socket.on('pledge:respond', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.pledgeManager.respond(p, String(payload?.pledgeId ?? ''), Boolean(payload?.accept));
+    });
+    socket.on('pledge:leave', () => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.pledgeManager.leave(p);
+    });
+    socket.on('pledge:kick', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.pledgeManager.kick(p, String(payload?.targetCharId ?? ''));
+    });
+    socket.on('pledge:setRank', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.pledgeManager.setRank(p, String(payload?.targetCharId ?? ''), payload.rank);
+    });
+    socket.on('pledge:disband', () => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.pledgeManager.disband(p);
+    });
+    socket.on('pledge:deposit', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.pledgeManager.deposit(p, payload ?? {});
+    });
+    socket.on('pledge:withdraw', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.pledgeManager.withdraw(p, payload ?? {});
+    });
+    socket.on('pledge:declareWar', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.pledgeManager.declareWar(p, String(payload?.targetPledgeId ?? ''));
+    });
+    socket.on('pledge:endWar', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.pledgeManager.endWar(p, String(payload?.targetPledgeId ?? ''));
+    });
+
+    // Phase 3: Portals, Elf Elements, Pets, Stalls, Global Exchange & Castle Siege
+    socket.on('portal:enter', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.handleEnterPortal(p, String(payload?.portalId ?? ''));
+    });
+    socket.on('elf:chooseElement', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.handleChooseElfElement(p, payload.element);
+    });
+    socket.on('pet:tame', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.handleUseItem(p, {
+        inventoryItemId: payload?.whistleItemId,
+        itemTemplateId: 'item_pet_whistle',
+        targetId: String(payload?.monsterId ?? ''),
+      });
+    });
+    socket.on('pet:command', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.petManager.setCommand(p, payload.command, payload?.petId);
+    });
+    socket.on('pet:feed', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.petManager.feedPet(p, payload?.petId, payload?.foodItemId);
+    });
+    socket.on('pet:dismiss', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.petManager.dismissPet(p, String(payload?.petId ?? ''));
+    });
+    socket.on('stall:open', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.marketManager.openStall(p, String(payload?.title ?? ''), payload?.items ?? []);
+    });
+    socket.on('stall:close', () => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.marketManager.closeStall(p);
+    });
+    socket.on('stall:view', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      world.marketManager.viewStall(p, String(payload?.sellerCharId ?? ''));
+    });
+    socket.on('stall:buy', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.marketManager.buyFromStall(
+        p,
+        String(payload?.sellerCharId ?? ''),
+        String(payload?.inventoryItemId ?? ''),
+        Number(payload?.quantity ?? 1),
+      );
+    });
+    socket.on('market:list', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.marketManager.listMarket(p, payload);
+    });
+    socket.on('market:create', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.marketManager.createListing(
+        p,
+        String(payload?.inventoryItemId ?? ''),
+        Number(payload?.quantity ?? 1),
+        Number(payload?.price ?? 100),
+      );
+    });
+    socket.on('market:buy', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.marketManager.buyListing(p, String(payload?.listingId ?? ''));
+    });
+    socket.on('market:cancel', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.marketManager.cancelListing(p, String(payload?.listingId ?? ''));
+    });
+    socket.on('siege:attackStructure', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.siegeManager.attackStructure(p, payload.castleId, payload.target);
+    });
+    socket.on('siege:captureCrown', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.siegeManager.captureCrown(p, payload.castleId);
+    });
+    socket.on('siege:setTax', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.siegeManager.setTaxRate(p, payload.castleId, Number(payload?.taxRate ?? 5));
+    });
+    socket.on('siege:withdrawTreasury', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.siegeManager.withdrawTreasury(p, payload.castleId);
+    });
+
+    // Phase 4: In-Game Mailbox
+    socket.on('mail:list', () => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.mailManager.syncMails(p);
+    });
+    socket.on('mail:claim', (payload) => {
+      const p = world.getPlayerBySocket(socket.id);
+      if (!p) return;
+      void world.mailManager.claimMail(p, String(payload?.mailId ?? ''));
+    });
+
     socket.on('player:respawn', () => {
       const p = world.getPlayerBySocket(socket.id);
       if (!p) return;
